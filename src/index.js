@@ -18,4 +18,5 @@ export const GAME_INFO = {
   aim: { title: 'Aim Trainer', tag: 'reflex', blurb: 'Timed target runs, on a grid or loose.' },
   chess: { title: 'Chess', tag: 'strategy', blurb: 'Four levels, my own engine.' },
   draughts: { title: 'Draughts', tag: 'strategy', blurb: 'Checkers on the same engine as chess.' },
+  blueprint: { title: 'Blueprint', tag: 'shooter', blurb: 'A first-person wave shooter, drawn as one.' },
 };

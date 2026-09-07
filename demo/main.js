@@ -95,15 +95,17 @@ function buildControls(schema) {
 
 function renderResult(detail) {
   const { mode, stats, best } = detail;
-  const rows = [
-    ['mode', mode],
-    ['hits', stats.hits],
-    ['misses', stats.misses],
-    ['accuracy', `${Math.round(stats.accuracy * 100)}%`],
-    ['targets/sec', stats.targetsPerSecond.toFixed(2)],
-    ['mean interval', stats.meanInterval === null ? 'n/a' : `${Math.round(stats.meanInterval)}ms`],
-    ['best', best],
-  ];
+  // Every game reports its own stats shape, so the rows come from the object
+  // itself; a few keys get a friendlier rendering.
+  const format = (key, value) => {
+    if (value == null) return 'n/a';
+    if (key === 'accuracy') return `${Math.round(value * 100)}%`;
+    if (key === 'meanInterval') return `${Math.round(value)}ms`;
+    if (typeof value === 'number' && !Number.isInteger(value)) return value.toFixed(2);
+    return String(value);
+  };
+  const label = (key) => key.replace(/([A-Z])/g, ' $1').toLowerCase();
+  const rows = [['mode', mode], ...Object.entries(stats ?? {}).map(([k, v]) => [label(k), format(k, v)]), ['best', best]];
 
   const dl = document.createElement('dl');
   for (const [key, value] of rows) {
