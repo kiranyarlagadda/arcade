@@ -1,0 +1,24 @@
+---
+# edge-arcade-relay defaults. Override in group_vars/vps_edge.yml.
+
+arcade_relay_enabled: true
+arcade_relay_project: edge-arcade-relay
+arcade_relay_app_dir: /opt/edge-stack/arcade-relay
+arcade_relay_compose_dir: "{{ arcade_relay_app_dir }}/deploy/compose/arcade-relay"
+arcade_relay_repo: https://github.com/kiranyarlagadda/arcade.git
+arcade_relay_repo_version: main
+arcade_relay_node_image: node:22-alpine
+arcade_relay_owner: "1000"
+arcade_relay_group: "1000"
+
+# Caps. These are the defaults the server itself uses; they are spelled out
+# here so a change is one file, not a code edit.
+arcade_relay_max_rooms: 6
+arcade_relay_max_players_per_room: 8
+arcade_relay_max_bytes_per_second: 65536
+arcade_relay_max_messages_per_second: 40
+arcade_relay_max_message_bytes: 1024
+arcade_relay_idle_timeout_ms: 60000
+arcade_relay_max_connections: 100
+
+arcade_relay_pangolin_network: pangolin_default

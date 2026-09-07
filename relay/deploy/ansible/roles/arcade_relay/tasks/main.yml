@@ -1,0 +1,83 @@
+---
+# Deploy the Blueprint relay as edge-arcade-relay.
+#
+# The relay is a file sync plus a compose up, the same shape as the static
+# site role: no image build, no registry, no state to preserve.
+
+- name: Create the relay application directory
+  ansible.builtin.file:
+    path: "{{ arcade_relay_app_dir }}"
+    state: directory
+    owner: "{{ arcade_relay_owner }}"
+    group: "{{ arcade_relay_group }}"
+    mode: "0755"
+
+- name: Fetch the arcade repository
+  ansible.builtin.git:
+    repo: "{{ arcade_relay_repo }}"
+    dest: "{{ arcade_relay_app_dir }}/src-checkout"
+    version: "{{ arcade_relay_repo_version }}"
+    depth: 1
+    force: true
+  register: arcade_relay_checkout
+
+- name: Sync the relay directory into place
+  ansible.posix.synchronize:
+    src: "{{ arcade_relay_app_dir }}/src-checkout/relay/"
+    dest: "{{ arcade_relay_app_dir }}/"
+    delete: false
+    rsync_opts:
+      - "--exclude=node_modules"
+      - "--exclude=.git"
+  delegate_to: "{{ inventory_hostname }}"
+  notify: restart arcade relay
+
+- name: Install the single production dependency
+  community.docker.docker_container:
+    name: arcade-relay-npm
+    image: "{{ arcade_relay_node_image }}"
+    command: npm ci --omit=dev
+    working_dir: /app
+    volumes:
+      - "{{ arcade_relay_app_dir }}:/app"
+    detach: false
+    cleanup: true
+    auto_remove: false
+  when: arcade_relay_checkout.changed
+  notify: restart arcade relay
+
+- name: Fix ownership after the install
+  ansible.builtin.file:
+    path: "{{ arcade_relay_app_dir }}"
+    state: directory
+    owner: "{{ arcade_relay_owner }}"
+    group: "{{ arcade_relay_group }}"
+    recurse: true
+
+- name: Write the compose environment file
+  ansible.builtin.template:
+    src: relay.env.j2
+    dest: "{{ arcade_relay_compose_dir }}/.env"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart arcade relay
+
+- name: Bring the relay up
+  community.docker.docker_compose_v2:
+    project_src: "{{ arcade_relay_compose_dir }}"
+    project_name: "{{ arcade_relay_project }}"
+    state: present
+    pull: missing
+    remove_orphans: true
+  when: arcade_relay_enabled | bool
+
+- name: Wait for the health route
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8787/health
+    return_content: true
+  register: arcade_relay_health
+  until: arcade_relay_health.json.ok | default(false)
+  retries: 10
+  delay: 3
+  when: arcade_relay_enabled | bool

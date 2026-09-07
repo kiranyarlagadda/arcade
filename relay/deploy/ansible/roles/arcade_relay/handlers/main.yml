@@ -1,0 +1,11 @@
+---
+# A bind-mounted single directory is fine to restart, but the compose file
+# pins the app directory at container creation, so recreate rather than
+# restart when anything under it changes. Same trap as the static site
+# Caddyfile: a restart keeps the old inode.
+- name: restart arcade relay
+  community.docker.docker_compose_v2:
+    project_src: "{{ arcade_relay_compose_dir }}"
+    project_name: "{{ arcade_relay_project }}"
+    state: present
+    recreate: always

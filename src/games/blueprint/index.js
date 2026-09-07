@@ -7,19 +7,29 @@
 // loop. Maths lives in math.js, the body plan in enemies.js, drawing in
 // render.js, and the level in level.js.
 
-import { makeCamera, forwardVector, rayBoxes, rayCylinder, raySphere, boxEdges, clamp, damp } from './math.js';
-import { LEVEL, BOXES, PLAYER_START, SPAWNS, gridSegments, wallSegments } from './level.js';
-import { makePlayer, updatePlayer, lookBy, eyePosition, MAX_HP } from './player.js';
+import { makeCamera, forwardVector, rayBoxes, rayCylinder, raySphere, clamp, damp } from './math.js';
+import {
+  LEVEL, BOXES, PLAYER_START, SPAWNS, MOVERS, gridSegments, wallSegments, siteSegments, moverSegments,
+  updateMovers, resetMovers, moverOf,
+} from './level.js';
+import {
+  makePlayer, updatePlayer, lookBy, eyePosition, MAX_HP, PLAYER_SHAPE, GRAPPLE,
+  grappleCast, attachGrapple, releaseGrapple, grappleOrigin, findSupport, rotateAbout,
+} from './player.js';
 import {
   makeEnemy, updateEnemy, damageEnemy, updateProjectile, enemyShape, enemyHead, enemyEye,
 } from './enemies.js';
 import { WEAPONS, WEAPON_ORDER, makeWeaponState, spreadShot } from './weapons.js';
-import { DIFFICULTY, composeWave, spawnInterval, INTERMISSION_SECONDS, WAVE_HEAL } from './waves.js';
+import {
+  DIFFICULTY, composeWave, spawnInterval, spawnsOneAtATime, firstShotDelay,
+  INTERMISSION_SECONDS, WAVE_HEAL,
+} from './waves.js';
 import { summarize } from './stats.js';
 import { loadOptions, saveOptions, loadBest, saveBest } from './options.js';
 import {
   PALETTE, FONT_MONO, drawSheet, strokeSegments, strokeSegmentsFaded, drawEnemy, drawAimLine, drawProjectiles, drawImpacts,
-  drawViewmodel, drawCrosshair, drawFrame, drawHud, drawDamage, drawBanner, drawCenteredLines,
+  drawViewmodel, drawCrosshair, drawFrame, drawHud, drawDamage, drawBanner, drawCenteredLines, drawLegend,
+  makeOccluders, splitHidden, drawRope, drawAnchor, drawGrappleReady,
 } from './render.js';
 
 export const meta = {
@@ -80,11 +90,14 @@ export function create({ container, params, element }) {
   };
   reducedMotionQuery?.addEventListener?.('change', onReducedMotionChange);
 
-  // Static geometry, projected fresh every frame but built once.
+  // Static geometry, projected fresh every frame but built once. The site is
+  // drawn from its own segment list, which is far richer than the boxes it
+  // collides with: lattice, rebar, railings and hatch have no collision.
   const grid = gridSegments();
-  const walls = wallSegments();
-  const edges = [];
-  for (const box of BOXES) edges.push(...boxEdges(box));
+  const fence = wallSegments();
+  const site = siteSegments();
+  const drawn = []; // site plus whatever the movers are showing this frame
+  const split = { visible: [], hidden: [] };
 
   // ----------------------------------------------------------------- state
   let state = 'idle';
@@ -127,6 +140,10 @@ export function create({ container, params, element }) {
 
   const keys = new Set();
   let jumpEdge = false;
+  let slideEdge = false;
+  let grappleHeld = false;
+  let grappleEdge = false;
+  let grappleReady = 0;
 
   function difficulty() {
     return DIFFICULTY[current.difficulty] ?? DIFFICULTY.normal;
@@ -175,11 +192,16 @@ export function create({ container, params, element }) {
 
   function updateWaves(dt) {
     if (spawnQueue.length > 0) {
-      spawnTimer -= dt;
+      // Wave 1 holds the next figure back until the last one is gone, so the
+      // opening is one grunt at a time.
+      const waiting = spawnsOneAtATime(wave) && enemies.some((e) => e.state !== 'dead');
+      spawnTimer -= waiting ? 0 : dt;
       if (spawnTimer <= 0) {
         spawnTimer = spawnInterval(wave);
         const type = spawnQueue.shift();
-        enemies.push(makeEnemy(type, pickSpawn(), difficulty()));
+        const enemy = makeEnemy(type, pickSpawn(), difficulty());
+        enemy.cool = Math.max(enemy.cool, firstShotDelay(wave));
+        enemies.push(enemy);
       }
       return;
     }
@@ -277,13 +299,59 @@ export function create({ container, params, element }) {
     }
   }
 
+  // ---------------------------------------------------------------- grapple
+  function tryGrapple() {
+    if (player.grapple || player.grappleCooldown > 0) return;
+    const dir = forwardVector(player.yaw, player.pitch);
+    const hit = grappleCast(eyePosition(player), dir, BOXES, GRAPPLE.range);
+    if (!hit) return;
+    attachGrapple(player, hit);
+  }
+
+  /**
+   * Carry whatever the player is standing on. The slewing jib turns about
+   * its mast, so a player on it is rotated by the same angle before anything
+   * else moves, which is what makes it feel like a platform and not ice.
+   */
+  function carryOnMovers(dt) {
+    if (!player.grounded) {
+      updateMovers(dt);
+      return;
+    }
+    const support = findSupport(player.x, player.z, player.y, PLAYER_SHAPE.radius + 0.05, BOXES);
+    const mover = support ? moverOf(support) : null;
+    updateMovers(dt);
+    if (!mover) return;
+    const next = rotateAbout(player.x, player.z, mover.cx, mover.cz, -mover.delta);
+    player.x = next.x;
+    player.z = next.z;
+  }
+
   // ----------------------------------------------------------------- update
   function update(dt, now) {
     runSeconds += dt;
+    carryOnMovers(dt);
     const forward = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
     const strafe = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-    updatePlayer(player, { forward, strafe, sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'), jump: jumpEdge }, LEVEL, dt);
+    if (grappleEdge) tryGrapple();
+    if (!grappleHeld && player.grapple) releaseGrapple(player, false);
+    updatePlayer(player, {
+      forward,
+      strafe,
+      sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+      jump: jumpEdge,
+      slide: slideEdge,
+      reel: grappleHeld,
+    }, LEVEL, dt);
     jumpEdge = false;
+    slideEdge = false;
+    grappleEdge = false;
+
+    // The reticle brackets when there is something in grapple range.
+    const aimHit = player.grapple
+      ? null
+      : rayBoxes(eyePosition(player), forwardVector(player.yaw, player.pitch), BOXES, GRAPPLE.range);
+    grappleReady = damp(grappleReady, aimHit ? 1 : 0, 12, dt);
 
     // Weapon timers.
     for (const st of Object.values(weapons)) {
@@ -362,16 +430,30 @@ export function create({ container, params, element }) {
   }
 
   function idleCamera() {
-    const a = idleTime * 0.12;
-    const r = 26;
-    const pos = { x: Math.sin(a) * r, y: 9, z: Math.cos(a) * r };
-    return makeCamera({ pos, yaw: a + Math.PI, pitch: -0.28, fov: (current.fov * Math.PI) / 180, width: cssW, height: cssH });
+    // A slow orbit that keeps the tower and the near crane in frame, high
+    // enough to look down on the site the way a plan view does.
+    const a = idleTime * 0.1;
+    const r = 40;
+    const pos = { x: 2 + Math.sin(a) * r, y: 15, z: 2 + Math.cos(a) * r };
+    return makeCamera({ pos, yaw: a + Math.PI, pitch: -0.3, fov: (current.fov * Math.PI) / 180, width: cssW, height: cssH });
   }
 
   function drawWorld(cam) {
     strokeSegments(ctx, cam, grid, PALETTE.grid, 1);
-    strokeSegments(ctx, cam, walls, PALETTE.faint, 1);
-    strokeSegmentsFaded(ctx, cam, edges, PALETTE.line, 1.5, 6, 48);
+    strokeSegments(ctx, cam, fence, PALETTE.faint, 1);
+
+    drawn.length = 0;
+    for (const seg of site) drawn.push(seg);
+    for (const mover of MOVERS) {
+      for (const seg of moverSegments(mover)) drawn.push(seg);
+    }
+
+    // Hidden-line pass: anything entirely behind a collision box is drawn
+    // the way a drawing draws a hidden edge, dashed and faint.
+    const occluders = makeOccluders(BOXES, cam.pos);
+    splitHidden(cam.pos, drawn, occluders, split);
+    strokeSegmentsFaded(ctx, cam, split.hidden, PALETTE.faint, 1, 6, 60, [3, 5], 0.5);
+    strokeSegmentsFaded(ctx, cam, split.visible, PALETTE.line, 1.5, 6, 60);
   }
 
   function drawScene(cam, now) {
@@ -392,6 +474,11 @@ export function create({ container, params, element }) {
   function drawRunning(now) {
     const cam = camera();
     drawScene(cam, now);
+    if (player.grapple) {
+      const tension = clamp((player.grapple.distance ?? 0) / Math.max(1, player.grapple.length), 0, 1);
+      drawAnchor(ctx, cam, player.grapple.anchor, player.grapple.t);
+      drawRope(ctx, cam, player.grapple.anchor, cssW, cssH, tension);
+    }
     const { def, st } = currentWeapon();
     drawViewmodel(ctx, cssW, cssH, weaponId, {
       kick,
@@ -402,6 +489,7 @@ export function create({ container, params, element }) {
     });
     const moveSpread = clamp(player.speedNow / 9, 0, 1) * def.moveSpread;
     drawCrosshair(ctx, cssW, cssH, (def.spread + moveSpread) * cam.focal * 0.5, hitMarker, hitMarkerKill);
+    if (!player.grapple) drawGrappleReady(ctx, cssW, cssH, grappleReady);
     const remaining = spawnQueue.length + enemies.filter((e) => e.state !== 'dead').length;
     drawHud(ctx, cssW, cssH, {
       wave,
@@ -438,12 +526,32 @@ export function create({ container, params, element }) {
     ctx.restore();
     const best = bestFor();
     drawBanner(ctx, cssW, cssH, 'BLUEPRINT', 'a wave shooter, drawn as one', 1);
-    const small = cssH < 300;
-    const lines = coarsePointer()
-      ? ['needs a mouse and keyboard']
-      : ['click to start', '', 'WASD move · mouse look · shift sprint · space jump (twice)', 'click fire · R reload · 1 2 or wheel weapons · esc pause'];
-    if (!small) lines.push('', `${current.difficulty} · best ${best.score} (wave ${best.wave})`);
-    drawCenteredLines(ctx, cssW, cssH, lines, cssH * 0.62, 18, `13px ${FONT_MONO}`);
+    // The legend is the one thing that used to collide with the title on a
+    // small canvas, so it is anchored to the bottom of the sheet, shrunk to
+    // fit the width, and split into more lines when there is no room.
+    const tight = cssW < 480 || cssH < 320;
+    let lines;
+    if (coarsePointer()) {
+      lines = ['needs a mouse and keyboard'];
+    } else if (tight) {
+      lines = [
+        'click to start',
+        'WASD move · mouse look · shift sprint',
+        'space jump ×2 · C slide or air dash',
+        'Q or E grapple, hold to reel',
+        'click fire · R reload · 1 2 weapons',
+      ];
+    } else {
+      lines = [
+        'click to start',
+        '',
+        'WASD move · mouse look · shift sprint · space jump (twice)',
+        'C slide on the ground, dash in the air · Q or E grapple, hold to reel',
+        'click fire · R reload · 1 2 or wheel weapons · esc pause',
+      ];
+    }
+    if (!tight) lines.push('', `${current.difficulty} · best ${best.score} (wave ${best.wave})`);
+    drawLegend(ctx, cssW, cssH, lines, { bottom: cssH - (tight ? 20 : 30), maxSize: tight ? 11 : 13 });
     drawFrame(ctx, cssW, cssH);
   }
 
@@ -456,12 +564,12 @@ export function create({ container, params, element }) {
     const summary = summarize({ wave, kills, score, shots, shotsHit, seconds: runSeconds });
     const best = bestFor();
     drawBanner(ctx, cssW, cssH, 'ERASED', `you made it to wave ${wave}`, 1);
-    drawCenteredLines(ctx, cssW, cssH, [
+    drawLegend(ctx, cssW, cssH, [
       `score ${summary.score} · best ${best.score}`,
       `${summary.kills} kills · ${Math.round(summary.accuracy * 100)}% accuracy · ${summary.timeSurvived}`,
       '',
       'click or press space to draft again',
-    ], cssH * 0.62, 20, `13px ${FONT_MONO}`);
+    ], { bottom: cssH - 28 });
     drawFrame(ctx, cssW, cssH);
   }
 
@@ -497,6 +605,7 @@ export function create({ container, params, element }) {
 
   // ------------------------------------------------------------ run control
   function startRun() {
+    resetMovers();
     player = makePlayer(PLAYER_START);
     enemies = [];
     projectiles = [];
@@ -516,6 +625,11 @@ export function create({ container, params, element }) {
     damageFlash = 0;
     firing = false;
     fireEdge = false;
+    jumpEdge = false;
+    slideEdge = false;
+    grappleEdge = false;
+    grappleHeld = false;
+    grappleReady = 0;
     keys.clear();
     state = 'running';
     startWave(1);
@@ -548,6 +662,7 @@ export function create({ container, params, element }) {
     if (state !== 'running') return;
     state = 'paused';
     firing = false;
+    grappleHeld = false;
     keys.clear();
     stopRaf();
     emitState();
@@ -656,16 +771,23 @@ export function create({ container, params, element }) {
       return;
     }
     if (state !== 'running') return;
-    if (!keys.has(e.code) && e.code === 'Space') jumpEdge = true;
+    const fresh = !keys.has(e.code);
+    if (fresh && e.code === 'Space') jumpEdge = true;
+    if (fresh && (e.code === 'KeyC' || e.code === 'ControlLeft' || e.code === 'ControlRight')) slideEdge = true;
+    if (e.code === 'KeyQ' || e.code === 'KeyE') {
+      if (fresh) grappleEdge = true;
+      grappleHeld = true;
+    }
     keys.add(e.code);
     if (e.code === 'KeyR') startReload();
     else if (e.code === 'Digit1') switchWeapon('rifle');
     else if (e.code === 'Digit2') switchWeapon('shotgun');
-    if (['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(e.code)) e.preventDefault();
+    if (['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyC', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight'].includes(e.code)) e.preventDefault();
   }
 
   function onKeyUp(e) {
     keys.delete(e.code);
+    if ((e.code === 'KeyQ' || e.code === 'KeyE') && !keys.has('KeyQ') && !keys.has('KeyE')) grappleHeld = false;
   }
 
   function onWheel(e) {
@@ -679,6 +801,7 @@ export function create({ container, params, element }) {
   function onBlur() {
     keys.clear();
     firing = false;
+    grappleHeld = false;
   }
 
   function onContextMenu(e) {

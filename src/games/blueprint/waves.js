@@ -15,7 +15,10 @@ export const DIFFICULTY = {
  */
 export function composeWave(wave, difficulty = 'normal') {
   const mult = (DIFFICULTY[difficulty] ?? DIFFICULTY.normal).count;
-  const total = Math.min(26, Math.round((4 + wave * 2) * mult));
+  // Wave 1 lands on four so the opening is a tutorial rather than a firing
+  // squad: four grunts, one at a time, with a first shot you have time to
+  // see coming. Every wave after that grows by two.
+  const total = Math.max(1, Math.min(26, Math.round((2 + wave * 2) * mult)));
 
   const rushers = wave >= 2 ? Math.floor(total * 0.3) : 0;
   const heavies = wave >= 4 ? 1 + Math.floor((wave - 4) / 2) : 0;
@@ -45,6 +48,24 @@ export function composeWave(wave, difficulty = 'normal') {
 export function spawnInterval(wave) {
   return Math.max(0.35, 0.9 - wave * 0.05);
 }
+
+/**
+ * On wave 1 the next figure is drafted only once the last one is gone, so
+ * the player meets exactly one grunt at a time. Later waves overlap.
+ */
+export function spawnsOneAtATime(wave) {
+  return wave <= 1;
+}
+
+/**
+ * Seconds a freshly spawned enemy waits before it may shoot. Wave 1 gives
+ * two full seconds; after that the enemy's own cooldown decides.
+ */
+export function firstShotDelay(wave) {
+  return wave <= 1 ? WAVE1_FIRST_SHOT_DELAY : 0;
+}
+
+export const WAVE1_FIRST_SHOT_DELAY = 2;
 
 export const INTERMISSION_SECONDS = 4;
 export const WAVE_HEAL = 35;

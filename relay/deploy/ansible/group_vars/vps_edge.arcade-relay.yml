@@ -1,0 +1,35 @@
+---
+# Merge these keys into vps-ansible/ansible/group_vars/vps_edge.yml. They are
+# kept in a separate file only because the automation repo was not mounted when
+# the relay was written; nothing reads this file as it stands.
+
+arcade_relay_enabled: true
+arcade_relay_repo_version: main
+arcade_relay_pangolin_network: pangolin_default
+
+# Caps live here so moving one is a group_vars change, not a code change.
+arcade_relay_max_rooms: 6
+arcade_relay_max_players_per_room: 8
+arcade_relay_max_bytes_per_second: 65536
+arcade_relay_max_messages_per_second: 40
+arcade_relay_max_message_bytes: 1024
+arcade_relay_idle_timeout_ms: 60000
+arcade_relay_max_connections: 100
+
+# Append to the existing uptime_kuma_monitors list rather than replacing it.
+uptime_kuma_monitors_arcade_relay:
+  - name: Arcade relay (local)
+    type: json-query
+    url: http://127.0.0.1:8787/health
+    json_path: "$.ok"
+    expected_value: "true"
+    interval: 60
+    retries: 2
+    notification: ntfy-ops-alerts
+  - name: Arcade relay (public)
+    type: http
+    url: https://relay.venomwckd.dev/health
+    interval: 120
+    retries: 2
+    expiry_notification: true
+    notification: ntfy-ops-alerts

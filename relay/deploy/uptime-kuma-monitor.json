@@ -1,0 +1,40 @@
+{
+  "_comment": [
+    "Uptime Kuma monitor for the Blueprint relay. Two monitors: one on the",
+    "host-local /health so a container fault pages even when Pangolin is fine,",
+    "and one on the public hostname so an ingress fault pages too.",
+    "Import through the Kuma UI, or add the equivalent entries to",
+    "ansible/group_vars/vps_edge.yml alongside the existing monitor list."
+  ],
+  "monitors": [
+    {
+      "name": "Arcade relay (local)",
+      "type": "json-query",
+      "url": "http://127.0.0.1:8787/health",
+      "method": "GET",
+      "interval": 60,
+      "retryInterval": 60,
+      "maxretries": 2,
+      "timeout": 10,
+      "accepted_statuscodes": ["200-299"],
+      "jsonPath": "$.ok",
+      "expectedValue": "true",
+      "notificationIDList": ["ntfy-ops-alerts"],
+      "description": "Relay process and room bookkeeping. Fails if the container is down or the event loop is wedged."
+    },
+    {
+      "name": "Arcade relay (public)",
+      "type": "http",
+      "url": "https://relay.venomwckd.dev/health",
+      "method": "GET",
+      "interval": 120,
+      "retryInterval": 120,
+      "maxretries": 2,
+      "timeout": 15,
+      "accepted_statuscodes": ["200-299"],
+      "expiryNotification": true,
+      "notificationIDList": ["ntfy-ops-alerts"],
+      "description": "End to end through Pangolin and Traefik, including the certificate. Change the hostname if Kiran picks a different one."
+    }
+  ]
+}

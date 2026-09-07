@@ -1,0 +1,24 @@
+{
+  "name": "blueprint-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dumb WebSocket fan-out relay for the Blueprint open lobby. No game logic, hard caps, one file.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Kiran Yarlagadda",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "vitest run",
+    "loadtest": "node loadtest.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.7"
+  }
+}

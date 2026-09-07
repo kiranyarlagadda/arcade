@@ -1,0 +1,69 @@
+# edge-arcade-relay: the Blueprint open lobby relay.
+#
+# Compose project name is `edge-arcade-relay`, not the directory name, matching
+# the rest of the edge stack. Bring it up with the project name spelled out:
+#
+#   docker compose -p edge-arcade-relay up -d
+#
+# The service binds to localhost only. Pangolin (through Traefik) fronts it and
+# terminates TLS, so nothing here is exposed on the public interface.
+
+services:
+  arcade-relay:
+    image: node:22-alpine
+    container_name: edge-arcade-relay
+    restart: unless-stopped
+    working_dir: /app
+    # The app is a bind mount, read only. Dependencies are installed on the
+    # host by the ansible role, the same way the static site is deployed.
+    volumes:
+      - ${RELAY_APP_DIR:-/opt/edge-stack/arcade-relay}:/app:ro
+    command: ["node", "--max-old-space-size=64", "--max-semi-space-size=2", "server.js"]
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      NODE_ENV: production
+      RELAY_HOST: 0.0.0.0
+      RELAY_PORT: "8787"
+      RELAY_MAX_ROOMS: "${RELAY_MAX_ROOMS:-6}"
+      RELAY_MAX_PLAYERS_PER_ROOM: "${RELAY_MAX_PLAYERS_PER_ROOM:-8}"
+      RELAY_MAX_BYTES_PER_SECOND: "${RELAY_MAX_BYTES_PER_SECOND:-65536}"
+      RELAY_MAX_MESSAGES_PER_SECOND: "${RELAY_MAX_MESSAGES_PER_SECOND:-40}"
+      RELAY_MAX_MESSAGE_BYTES: "${RELAY_MAX_MESSAGE_BYTES:-1024}"
+      RELAY_IDLE_TIMEOUT_MS: "${RELAY_IDLE_TIMEOUT_MS:-60000}"
+      RELAY_MAX_CONNECTIONS: "${RELAY_MAX_CONNECTIONS:-100}"
+    ports:
+      # Host local only. Traefik reaches it over the shared network below, and
+      # this binding is what Uptime Kuma polls for /health.
+      - "127.0.0.1:8787:8787"
+    networks:
+      - default
+      - pangolin
+    mem_limit: 128m
+    mem_reservation: 48m
+    pids_limit: 128
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  # Pangolin and Traefik already own this network. It is external here so this
+  # compose file never tries to create or delete it.
+  pangolin:
+    external: true
+    name: ${PANGOLIN_NETWORK:-pangolin_default}

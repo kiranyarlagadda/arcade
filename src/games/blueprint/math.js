@@ -228,7 +228,10 @@ export function cylinderOverlapsBox(cx, cz, feetY, radius, height, box) {
   const nearestZ = Math.max(box.z, Math.min(cz, box.z + box.d));
   const dx = cx - nearestX;
   const dz = cz - nearestZ;
-  return dx * dx + dz * dz < radius * radius;
+  // Strictly less, with a small tolerance: moveBody parks a body exactly
+  // radius away from a face it just hit, and without the epsilon the other
+  // axis's check can read that contact as an overlap and catch on the corner.
+  return dx * dx + dz * dz < radius * radius - 1e-6;
 }
 
 /**
