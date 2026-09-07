@@ -40,6 +40,8 @@ function buildControls(schema) {
   }
 
   for (const [key, spec] of entries) {
+    // `nick` is the attribute behind the `name` control below, not its own row.
+    if (key === 'nick') continue;
     const row = document.createElement('div');
     row.className = 'control';
     const label = document.createElement('label');
@@ -70,6 +72,16 @@ function buildControls(schema) {
       select.value = String(currentValue);
       select.addEventListener('change', () => game.setAttribute(key, select.value));
       row.appendChild(select);
+    } else if (spec.type === 'string') {
+      // `name` is taken by the element itself (it picks the game), so a game
+      // that wants a player name reads the `nick` attribute instead.
+      const attr = key === 'name' ? 'nick' : key;
+      const text = document.createElement('input');
+      text.type = 'text';
+      text.value = String(game.getAttribute(attr) ?? (key === 'name' ? '' : spec.default ?? ''));
+      text.placeholder = String(spec.default ?? '');
+      text.addEventListener('change', () => game.setAttribute(attr, text.value));
+      row.appendChild(text);
     } else {
       const valueSpan = document.createElement('span');
       valueSpan.className = 'value';
