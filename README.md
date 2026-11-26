@@ -1,6 +1,6 @@
 # arcade
 
-Browser games I built from scratch, each one a drop-in custom element.
+Browser games, each one a drop-in custom element.
 
 ```html
 <script type="module">import 'arcade';</script>
@@ -17,7 +17,7 @@ when removed from the page.
 | `name` | What it is |
 |---|---|
 | `aim` | An aim trainer. Classic mode keeps three targets alive in a 3x3 grid; freeshot scatters them anywhere in the arena. Cursor or raw (pointer-locked) input, configurable duration, target count, and size. |
-| `chess` | A from scratch chess engine: 0x88 board, full rule set including castling, en passant, promotion, and the draw rules, perft verified to depth 4 and 5. Four AI levels by time budget, from a beginner's blunders to a real search with quiescence. Click or drag to move, drag legal moves highlighted, board flips. |
+| `chess` | A chess engine with its own search: 0x88 board, full rule set including castling, en passant, promotion, and the draw rules, perft verified to depth 4 and 5. Four AI levels by time budget, from a beginner's blunders to a real search with quiescence. Click or drag to move, drag legal moves highlighted, board flips. |
 | `draughts` | English draughts on the chess engine's shared search, three levels. Mandatory capture, multi-jump as one move, step through when two capture lines share a landing square. |
 | `blueprint` | A first-person wave shooter drawn as a construction blueprint: white lines on a blue sheet, nothing filled. Solo mode is wave survival on a construction site with cranes to grapple from; online mode is an open lobby, up to eight players plus bots filling empty slots, shooter-authoritative hits, five minute rounds. Params: `mode` (solo or online), `difficulty`, `sensitivity`, `fov`, `relay` (the relay URL, online only), `room`, `nick` (the online display name). Keys: WASD move, mouse look, shift sprint, space jump twice, C slide on the ground or dash in the air, Q or E grapple (tap to swing, hold to reel), click to fire, R reload, 1 and 2 or the wheel to switch weapons, F fullscreen, M mute, Tab holds the scoreboard online, esc pauses. Running the relay for online mode: see [`relay/README.md`](relay/README.md). |
 
@@ -148,12 +148,20 @@ localStorage round trip, and `dispose.test.js` mounts and unmounts the element
 fifty times while counting every listener, timer, animation frame, and
 observer to make sure none of them outlive the element.
 
-## Design
+## Asset index
 
-`design/` holds the asset generator: `build.py`, the SVG templates it renders
-from, and `tokens.css`, the colour palette every game's canvas drawing is
-built against. It is a standalone tool, not part of the package the games
-ship in.
+Where the art files live:
+
+- `design/build.py` generates every SVG in the folders below, plus the
+  overview sheet `design/sheet.html`. Run `python3 design/build.py` to
+  rewrite them.
+- `design/tokens.css` is the colour palette every game's canvas drawing uses.
+- `design/chess/`, `design/draughts/`, `design/aim/` and `design/cascade/`
+  hold the per-game pieces, targets and tiles.
+- `design/brand/` holds the arcade mark and favicon.
+
+None of this ships in the package. The game code keeps its own copy of the
+path data it needs.
 
 ## Licence
 
