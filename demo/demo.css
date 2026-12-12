@@ -197,3 +197,15 @@ arcade-game {
     grid-template-columns: 1fr;
   }
 }
+
+#soundboard { margin: 1.5rem 0; }
+#soundboard summary { cursor: pointer; color: #ffb454; padding: .8rem 0; }
+#soundboard fieldset { margin: 1rem 0; border: 1px solid #364050; border-radius: .6rem; }
+#soundboard legend { font-weight: 700; color: #80ffe1; }
+#soundboard button {
+  min-height: 44px; padding: .5rem .85rem; margin: .2rem;
+  border: 1px solid #546174; border-radius: .4rem;
+  background: #151f2b; color: #fff1cf; font: inherit; cursor: pointer;
+}
+#soundboard button:hover, #soundboard button:focus-visible { border-color: #ffb454; }
+#soundboard button:active { background: #ffb454; color: #101827; }

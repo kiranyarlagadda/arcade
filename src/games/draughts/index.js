@@ -1,3 +1,4 @@
+import { mountSound } from '../../audio/sound.js';
 // Draughts: click or drag to move, the engine worker answers for whichever
 // side I am not playing. rules.js owns every rule (legality, mandatory
 // capture, promotion, game over); board.js owns drawing the board; this
@@ -115,6 +116,7 @@ export const meta = {
   blurb: 'Checkers on the same engine as chess, mandatory captures and all.',
   tags: ['strategy', 'engine', 'svg'],
   params: {
+    sound: { type: 'boolean', label: 'Sound', default: false },
     level: { type: 'number', label: 'Level', default: 2, min: 1, max: 3, step: 1 },
     side: { type: 'select', label: 'Side', default: 'amber', options: ['amber', 'blue', 'random'] },
     coords: { type: 'boolean', label: 'Coordinates', default: true },
@@ -141,6 +143,7 @@ export function create({ container, params, element }) {
   ensureStyle();
 
   const stored = loadOptions();
+  const sound = mountSound(element, 'draughts', params.sound);
   // A param counts as "already decided" if it arrived as an attribute or
   // was remembered from a previous visit, same rule chess/index.js uses.
   function initial(key) {
@@ -327,6 +330,7 @@ export function create({ container, params, element }) {
     const str = moveToStr(move);
     const { from, to, path, captures, promotion } = move;
     makeMove(pos, move);
+    sound.play(promotion ? 'crown' : captures?.length ? 'capture' : 'move');
     moveHistory.push(str);
 
     board.setPosition(pos, { from, to, path, captures, promotion });
@@ -350,6 +354,7 @@ export function create({ container, params, element }) {
 
     const result =
       gameStatus.result === 'draw' ? 'draw' : (gameStatus.result === 'white' ? 'w' : 'b') === humanColor ? 'win' : 'loss';
+    sound.play(result, 1, 90);
 
     const record = loadRecord();
     const levelRecord = record[current.level] ?? { win: 0, loss: 0, draw: 0 };
@@ -565,6 +570,7 @@ export function create({ container, params, element }) {
   }
 
   function pause() {
+    sound.stop();
     if (disposed || gameOver || paused) return;
     paused = true;
     updateStatus();
@@ -586,6 +592,7 @@ export function create({ container, params, element }) {
   }
 
   function setParams(next) {
+    sound.setEnabled(next.sound);
     current = { ...next };
     saveOptions({ ...current });
     board.setCoords(!!current.coords);
@@ -602,6 +609,7 @@ export function create({ container, params, element }) {
 
   function dispose() {
     if (disposed) return;
+    sound.dispose();
     disposed = true;
     cancelEngineRequest();
     endActiveDrag?.();

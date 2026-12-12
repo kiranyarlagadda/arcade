@@ -1,3 +1,4 @@
+import { installSoundboard } from './soundboard.js';
 // The demo imports straight from source. A consumer would `import 'arcade'`.
 import { GAME_NAMES } from '../src/index.js';
 
@@ -21,6 +22,9 @@ function buildTabs(active) {
     button.setAttribute('aria-selected', String(name === active));
     button.addEventListener('click', () => {
       if (game.getAttribute('name') === name) return;
+      const keys = Object.keys(game.paramSchema ?? {});
+      game.removeAttribute('name');
+      for (const key of keys) game.removeAttribute(key);
       game.setAttribute('name', name);
       buildTabs(name);
       renderSnippet(name);
@@ -137,3 +141,4 @@ game.addEventListener('game-result', (e) => renderResult(e.detail));
 
 buildTabs(game.getAttribute('name'));
 renderSnippet(game.getAttribute('name'));
+installSoundboard(document.querySelector('#soundboard'));

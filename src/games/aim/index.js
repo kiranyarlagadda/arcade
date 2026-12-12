@@ -1,3 +1,4 @@
+import { mountSound } from '../../audio/sound.js';
 // Aim Trainer: click or tap the target before it moves. Two modes live in
 // modes/, stats are pure functions in stats.js, and everything the player
 // keeps between visits lives in options.js. This file is the glue: canvas
@@ -37,6 +38,7 @@ export const meta = {
   blurb: 'Targets on a grid or loose in the arena, a timed run, and honest numbers at the end.',
   tags: ['reflex', 'canvas'],
   params: {
+    sound: { type: 'boolean', label: 'Sound', default: false },
     mode: { type: 'select', label: 'Mode', default: 'classic', options: ['classic', 'freeshot'] },
     duration: { type: 'select', label: 'Duration', default: 30, options: [30, 60] },
     targets: { type: 'number', label: 'Targets', default: 3, min: 1, max: 12, step: 1 },
@@ -183,6 +185,7 @@ function drawCrosshair(ctx, x, y, kind) {
  * @param {{ container: HTMLElement, params: Record<string, *>, element: HTMLElement }} args
  */
 export function create({ container, params, element }) {
+  const sound = mountSound(element, 'aim', params.sound);
   const stored = loadOptions();
 
   // A param counts as "already decided" if it arrived as an attribute or was
@@ -508,6 +511,7 @@ export function create({ container, params, element }) {
   }
 
   function startRun() {
+    sound.play('ready');
     state = 'running';
     hits = 0;
     misses = 0;
@@ -523,6 +527,7 @@ export function create({ container, params, element }) {
   }
 
   function endRun() {
+    sound.play('finish');
     state = 'results';
     stopRaf();
     const summary = summarize({ hits, misses, hitTimes, duration: current.duration });
@@ -548,6 +553,7 @@ export function create({ container, params, element }) {
 
   function registerHit(target) {
     hits++;
+    sound.play('hit');
     hitTimes.push(performance.now());
     addEffect('hit', target.x, target.y, target.r);
     liveTargets = liveTargets.filter((t) => t !== target);
@@ -557,6 +563,7 @@ export function create({ container, params, element }) {
 
   function registerMiss(x, y) {
     misses++;
+    sound.play('miss');
     addEffect('miss', x, y, targetRadius());
     if (raf === null) startRaf();
   }
@@ -606,6 +613,7 @@ export function create({ container, params, element }) {
   }
 
   function enterPaused() {
+    sound.stop();
     if (state !== 'running' && state !== 'countdown') return;
     resumeTo = state;
     state = 'paused';
@@ -716,6 +724,7 @@ export function create({ container, params, element }) {
   }
 
   function setParams(next) {
+    sound.setEnabled(next.sound);
     const rawTargetsChanged = next.targets !== lastRawTargets;
     lastRawTargets = next.targets;
     if (rawTargetsChanged) explicitTargets = true;
@@ -737,6 +746,7 @@ export function create({ container, params, element }) {
 
   function dispose() {
     if (disposed) return;
+    sound.dispose();
     disposed = true;
     stopRaf();
     canvas.removeEventListener('pointerdown', onPointerDown);

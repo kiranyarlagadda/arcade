@@ -1,3 +1,4 @@
+import { mountSound } from '../../audio/sound.js';
 // Chess: click or drag to move, the engine worker answers for whichever
 // side I am not playing. rules.js owns every rule (legality, check, mates,
 // draws); board.js owns drawing the board; this file is the glue between
@@ -123,6 +124,7 @@ export const meta = {
   blurb: 'Play the built-in engine at four strengths on a board you click or drag, no downloads and no clock.',
   tags: ['strategy', 'engine', 'svg'],
   params: {
+    sound: { type: 'boolean', label: 'Sound', default: false },
     level: { type: 'number', label: 'Level', default: 2, min: 1, max: 4, step: 1 },
     side: { type: 'select', label: 'Side', default: 'white', options: ['white', 'black', 'random'] },
     coords: { type: 'boolean', label: 'Coordinates', default: true },
@@ -149,6 +151,7 @@ function resolveColor(side) {
 export function create({ container, params, element }) {
   ensureStyle();
 
+  const sound = mountSound(element, 'chess', params.sound);
   const stored = loadOptions();
   // A param counts as "already decided" if it arrived as an attribute or
   // was remembered from a previous visit, same rule aim/index.js uses.
@@ -339,6 +342,7 @@ export function create({ container, params, element }) {
     const san = toSAN(pos, move); // rules.js: this has to run before makeMove, it makes/unmakes internally for the +/# suffix
     const moved = movedDescriptorFor(move);
     makeMove(pos, move);
+    sound.play(move.flags & FLAG.CAPTURE ? 'capture' : 'move');
     sanHistory.push(san);
 
     board.setPosition(pos, moved);
@@ -363,6 +367,7 @@ export function create({ container, params, element }) {
     updateCheckHighlight();
 
     const result = gameStatus.result === 'draw' ? 'draw' : (gameStatus.result === 'white' ? 'w' : 'b') === humanColor ? 'win' : 'loss';
+    sound.play(result, 1, 90);
 
     const record = loadRecord();
     const levelRecord = record[current.level] ?? { win: 0, loss: 0, draw: 0 };
@@ -634,6 +639,7 @@ export function create({ container, params, element }) {
   }
 
   function pause() {
+    sound.stop();
     if (disposed || gameOver || paused) return;
     paused = true;
     updateStatus();
@@ -655,6 +661,7 @@ export function create({ container, params, element }) {
   }
 
   function setParams(next) {
+    sound.setEnabled(next.sound);
     current = { ...next };
     saveOptions({ ...current });
     board.setCoords(!!current.coords);
@@ -671,6 +678,7 @@ export function create({ container, params, element }) {
 
   function dispose() {
     if (disposed) return;
+    sound.dispose();
     disposed = true;
     cancelEngineRequest();
     endActiveDrag?.();
