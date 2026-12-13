@@ -19,6 +19,7 @@ function mockContext() {
   };
   const record = (method, args) => calls.push({ method, args, ...style });
   const ctx = {
+    set font(v) { style.font = v; },
     set fillStyle(v) { style.fillStyle = v; },
     get fillStyle() { return style.fillStyle; },
     set strokeStyle(v) { style.strokeStyle = v; },
@@ -198,4 +199,29 @@ describe('cascade render', () => {
     expect(() => draw(null, fresh, wide, 0, false)).not.toThrow();
     expect(() => draw({}, fresh, wide, 0, false)).not.toThrow();
   });
+});
+it('keeps the score and both previews clear of the touch pads', () => {
+  const state = initial({ seed: 1 });
+  const data = { ...scene(state, state), score: 12345678, best: 23456789 };
+  for (const [width, height] of [[300, 200], [320, 213], [360, 240], [540, 360], [600, 400], [960, 640]]) {
+    const box = layout(width, height, 1);
+    const {ctx, calls} = mockContext();
+    draw(ctx, data, box);
+    expect(box.previews.height).toBeGreaterThanOrEqual(26);
+    const text = methodCalls(calls, 'fillText');
+    expect(text.map(c => c.args[0])).toEqual(expect.arrayContaining(['12345678', '23456789']));
+    expect(box.hud.y + box.hud.height).toBeLessThanOrEqual(box.pads?.y ?? height);
+    for (const {args: [,x,y,max], font} of text) {
+      const size = Number(font.match(/(\d+)px/)[1]);
+      expect(size).toBeGreaterThanOrEqual(10);
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(x + max).toBeLessThanOrEqual(width);
+      expect(y + size).toBeLessThanOrEqual(box.pads?.y ?? height);
+    }
+    if (box.mode === 'wide') {
+      expect(text.map(c => c.args[0])).toContain('NEXT');
+      expect(box.hud.x + box.hud.width).toBeLessThan(box.board.x - 4);
+      expect(box.previews.x).toBeGreaterThan(box.board.x + box.board.width + 4);
+    }
+  }
 });
