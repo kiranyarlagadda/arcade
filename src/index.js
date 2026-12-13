@@ -19,4 +19,5 @@ export const GAME_INFO = {
   chess: { title: 'Chess', tag: 'strategy', blurb: 'Four levels, my own engine.' },
   draughts: { title: 'Draughts', tag: 'strategy', blurb: 'Checkers on the same engine as chess.' },
   blueprint: { title: 'Blueprint', tag: 'shooter', blurb: 'A first-person wave shooter, drawn as one.' },
+  cascade: {title:'Cascade',tag:'puzzle',blurb:'I bridge gaps with glazed shards and crack the seams to set off chain reactions.'},
 };

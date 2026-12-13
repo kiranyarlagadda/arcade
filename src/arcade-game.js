@@ -73,6 +73,7 @@ export const GAMES = {
   chess: () => import('./games/chess.js'),
   draughts: () => import('./games/draughts.js'),
   blueprint: () => import('./games/blueprint.js'),
+  cascade: () => import('./games/cascade.js'),
 };
 
 export const GAME_NAMES = Object.keys(GAMES);
