@@ -1,8 +1,31 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { bindInput } from '../src/games/volley/input.js';
+import { create, meta } from '../src/games/volley/index.js';
 import { createView } from '../src/games/volley/render.js';
 import { newMatch } from '../src/games/volley/rules.js';
+
+// The controller is imported directly and its two seams are wrapped, never
+// replaced: the view keeps painting through a draw spy that records the
+// production state each frame, and newMatch stays the real rules factory
+// until the terminal branch installs its own fabricated match.
+vi.mock('../src/games/volley/render.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    createView: vi.fn((container) => {
+      const view = actual.createView(container);
+      return { ...view, draw: vi.fn(view.draw) };
+    }),
+  };
+});
+
+vi.mock('../src/games/volley/rules.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, newMatch: vi.fn(actual.newMatch) };
+});
+
+const newMatchSpy = vi.mocked(newMatch);
 
 const COURT = { width: 600, height: 400 };
 
@@ -439,5 +462,152 @@ describe('volley view', () => {
     still.dispose();
 
     document.body.replaceChildren();
+  });
+});
+
+describe('volley match controller', () => {
+  afterEach(() => {
+    newMatchSpy.mockRestore();
+    document.body.replaceChildren();
+  });
+
+  it('caps stalled frames and reports one terminal point', () => {
+    // --- one fake rAF queue stands in for the display
+    const queued = [];
+    let nextId = 1;
+    const realRequest = window.requestAnimationFrame;
+    const realCancel = window.cancelAnimationFrame;
+    window.requestAnimationFrame = (callback) => {
+      const id = nextId++;
+      queued.push({ id, callback });
+      return id;
+    };
+    window.cancelAnimationFrame = (id) => {
+      const index = queued.findIndex((entry) => entry.id === id);
+      if (index >= 0) {
+        queued.splice(index, 1);
+      }
+    };
+
+    const container = document.createElement('div');
+    const element = document.createElement('div');
+    element.tabIndex = 0;
+    document.body.append(container, element);
+
+    /** @type {Array<Record<string, unknown>>} */
+    const states = [];
+    /** @type {Array<Record<string, unknown>>} */
+    const results = [];
+    element.addEventListener('game-state', (event) => {
+      states.push(event.detail);
+    });
+    element.addEventListener('game-result', (event) => {
+      results.push(event.detail);
+    });
+
+    const callsBefore = newMatchSpy.mock.calls.length;
+    const game = create({ container, params: { mode: 'local', level: 'normal', target: 5 }, element });
+    const drawSpy = createView.mock.results.at(-1).value.draw;
+
+    try {
+      // --- the schema carries the labelled selects and the live sound flag
+      expect(Object.keys(meta.params)).toEqual(['mode', 'level', 'target', 'sound']);
+      expect(meta.params.mode).toEqual({ type: 'select', label: 'Mode', options: ['solo', 'local'], default: 'solo' });
+      expect(meta.params.level).toEqual({ type: 'select', label: 'Level', options: ['normal', 'easy', 'hard'], default: 'normal' });
+      expect(meta.params.target).toEqual({ type: 'select', label: 'Target', options: ['7', '5', '11'], default: '7' });
+      expect(meta.params.sound).toEqual({ type: 'boolean', label: 'Sound', default: false });
+
+      // --- idle schedules nothing at all and creates no match: no ticking
+      // before the serve. The spy counts from a baseline taken before the
+      // mount, since the view gate above served one match through the very
+      // same factory.
+      expect(queued).toHaveLength(0);
+      expect(newMatchSpy.mock.calls.length).toBe(callsBefore);
+
+      // --- serve local at target 5 from idle
+      container.querySelector('[data-action="serve"]').click();
+      expect(queued).toHaveLength(1);
+      expect(drawSpy).not.toHaveBeenCalled();
+
+      // --- one callback only establishes the timestamp; a full second of
+      // stall caps its debt at six ticks and lands the countdown at 54
+      const pump = (at) => {
+        const entry = queued.shift();
+        expect(entry).toBeDefined();
+        entry.callback(at);
+      };
+      pump(0);
+      expect(drawSpy).not.toHaveBeenCalled();
+      pump(1000);
+      expect(drawSpy.mock.calls.at(-1)[0].countdown).toBe(54);
+      expect(states).toEqual([{ state: expect.objectContaining({ phase: 'countdown' }) }]);
+
+      // --- Space is ignored while the match is live: three more ticks, no
+      // second match and no second transition
+      element.dispatchEvent(key('keydown', ' '));
+      expect(newMatchSpy.mock.calls.length).toBe(callsBefore + 1);
+      pump(1050);
+      expect(drawSpy.mock.calls.at(-1)[0].countdown).toBe(51);
+      expect(states).toHaveLength(1);
+
+      // --- the terminal branch alone fabricates the near-point match
+      const realNewMatch = newMatchSpy.getMockImplementation();
+      newMatchSpy.mockImplementation(() => ({
+        phase: 'running',
+        countdown: 0,
+        params: { mode: 'local', level: 'normal', target: 5 },
+        scores: [4, 4],
+        players: [
+          { y: 160, charged: false, aim: 0 },
+          { y: 160, charged: false, aim: 0 },
+        ],
+        ball: { x: 66, y: 199, vx: -6, vy: 0, spin: 0, remaining: 0 },
+        flightAge: 0,
+        cpuTarget: 160,
+        rally: 0,
+        longest: 9,
+        curves: [2, 1],
+        winner: null,
+        receiver: 0,
+      }));
+      game.restart();
+      pump(3000);
+      pump(3020);
+
+      // --- the graze past thirty-eight ends the match at four five
+      expect(states.at(-1)).toEqual({ state: expect.objectContaining({ phase: 'results' }) });
+      expect(results).toEqual([{
+        name: 'volley',
+        mode: 'local',
+        stats: { left: 4, right: 5, winner: 'right', longest: 9, leftCurves: 2, rightCurves: 1, level: 'normal', target: 5 },
+        best: null,
+      }]);
+
+      // --- redrawing the terminal frame twice still reports one result
+      const drawn = drawSpy.mock.calls.length;
+      game.resize();
+      game.resize();
+      expect(drawSpy.mock.calls.length - drawn).toBe(2);
+      expect(drawSpy.mock.calls.at(-1)[0].phase).toBe('results');
+      expect(results).toHaveLength(1);
+
+      newMatchSpy.mockImplementation(realNewMatch);
+
+      // --- a rematch serves the real rules again and can report again. The
+      // fresh chain re-establishes its timestamp on the first callback, so
+      // one tick at twenty milliseconds lands the countdown at fifty-nine.
+      element.dispatchEvent(key('keydown', ' '));
+      expect(queued).toHaveLength(1);
+      expect(newMatchSpy.mock.calls.at(-1)[0]).toEqual({ mode: 'local', level: 'normal', target: 5 });
+      pump(5000);
+      pump(5020);
+      expect(drawSpy.mock.calls.at(-1)[0].countdown).toBe(59);
+      expect(states.map((entry) => entry.state.phase)).toEqual(['countdown', 'running', 'results', 'countdown']);
+      expect(results).toHaveLength(1);
+    } finally {
+      game.dispose();
+      window.requestAnimationFrame = realRequest;
+      window.cancelAnimationFrame = realCancel;
+    }
   });
 });

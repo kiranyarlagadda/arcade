@@ -70,6 +70,7 @@ const CONTROL_CSS = `
  * @returns {{
  *   sample: () => [VolleySampledInput, VolleySampledInput],
  *   clear: () => void,
+ *   queueTap: (side: number, tap: number) => void,
  *   dispose: () => void,
  * }}
  */
@@ -298,5 +299,5 @@ export function bindInput(element, court, options) {
     element.style.touchAction = previousTouchAction;
   }
 
-  return { sample, clear, dispose };
+  return { sample, clear, queueTap, dispose };
 }
