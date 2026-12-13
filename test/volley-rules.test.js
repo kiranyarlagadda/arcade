@@ -95,4 +95,44 @@ describe('volley rules', () => {
     expect(inputs).toEqual(inputsBefore);
     expect(Array.isArray(result.effects)).toBe(true);
   });
+
+  it('moves both paddles before flight and mirrors exact rails', () => {
+    const initial = newMatch(FIXTURE_PARAMS);
+    initial.players[0].y = 34;
+    initial.players[1].y = 286;
+
+    const moved = step(initial, [
+      { axis: 1, target: 0, taps: [] },
+      { axis: 1, target: 287, taps: [] },
+    ]).state;
+    expect(moved.players[0].y).toBe(32);
+    expect(moved.players[1].y).toBe(287);
+    expect(moved.countdown).toBe(59);
+
+    const flights = [
+      { y: 2, vy: -2, arrivalY: 0, arrivalVy: 2 },
+      { y: 318, vy: 2, arrivalY: 320, arrivalVy: -2 },
+      { y: 1, vy: -3.5, arrivalY: 2.5, arrivalVy: 3.5 },
+      { y: 0, vy: 2, arrivalY: 2, arrivalVy: 2 },
+    ];
+    for (const flight of flights) {
+      const seed = newMatch(FIXTURE_PARAMS);
+      seed.phase = 'running';
+      seed.countdown = 0;
+      seed.ball.x = 300;
+      seed.ball.vx = 6;
+      seed.ball.y = flight.y;
+      seed.ball.vy = flight.vy;
+      seed.flightAge = 0;
+
+      const s = step(seed, [
+        { axis: 0, target: null, taps: [] },
+        { axis: 0, target: null, taps: [] },
+      ]).state;
+      expect(s.ball.y).toBe(flight.arrivalY);
+      expect(s.ball.vy).toBe(flight.arrivalVy);
+      expect(s.ball.x).toBe(306);
+      expect(s.flightAge).toBe(1);
+    }
+  });
 });

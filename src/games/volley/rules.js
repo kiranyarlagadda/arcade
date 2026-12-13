@@ -1,6 +1,8 @@
 /**
- * Pure match rules for Volley: match creation, point preparation and the
- * countdown that owns serve authority. No clock, DOM or ambient input.
+ * Pure match rules for Volley: match creation, point preparation, paddle and
+ * ball flight, and the countdown that owns serve authority. No clock, DOM or
+ * ambient input. Contact resolution belongs to a later ticket, so a flying
+ * ball currently passes through the paddles.
  */
 
 /**
@@ -28,6 +30,13 @@
  */
 
 /**
+ * @typedef {object} VolleyInput
+ * @property {number} axis
+ * @property {number|null} target
+ * @property {unknown[]} taps
+ */
+
+/**
  * @typedef {object} VolleyState
  * @property {string} phase
  * @property {number} countdown
@@ -51,6 +60,13 @@
  */
 
 const LAUNCH_VY_CYCLE = [-1, 2, 1, -2];
+
+const HUMAN_SPEED = 5;
+const PADDLE_MIN_Y = 32;
+const PADDLE_MAX_Y = 288;
+const TOP_RAIL_Y = 0;
+const BOTTOM_RAIL_Y = 320;
+const RAIL_FOLD_SPAN = 640;
 
 function freshPlayer() {
   return { y: 160, charged: false, aim: 0 };
@@ -91,6 +107,45 @@ function copyState(state) {
     winner: state.winner,
     receiver: state.receiver,
   };
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Moves one paddle from the old frame towards its intention: the target when
+ * given (zero included), otherwise y plus axis times speed. The shift is
+ * capped at one speed per tick and the result clamps to the paddle rail.
+ * @param {VolleyPlayer} player
+ * @param {VolleyInput} input
+ * @param {number} speed
+ * @returns {VolleyPlayer}
+ */
+export function movePlayer(player, input, speed) {
+  const goal = input.target ?? player.y + input.axis * speed;
+  const shifted = player.y + clamp(goal - player.y, -speed, speed);
+  return { ...player, y: clamp(shifted, PADDLE_MIN_Y, PADDLE_MAX_Y) };
+}
+
+/**
+ * Advances a flying ball one tick and mirrors it off a rail reached while
+ * travelling outward. An inward departure never reflects twice, and signed
+ * zero is normalised away.
+ * @param {VolleyBall} ball
+ * @returns {VolleyBall}
+ */
+export function advanceBall(ball) {
+  let y = ball.y + ball.vy;
+  let vy = ball.vy;
+  if (vy < 0 && y <= TOP_RAIL_Y) {
+    y = y === 0 ? 0 : -y;
+    vy = -vy;
+  } else if (vy > 0 && y >= BOTTOM_RAIL_Y) {
+    y = RAIL_FOLD_SPAN - y;
+    vy = -vy;
+  }
+  return { ...ball, x: ball.x + ball.vx, y, vy };
 }
 
 /**
@@ -153,9 +208,22 @@ export function newMatch(params) {
 }
 
 /**
- * Advances the match one tick from a frozen-friendly copy of the state.
+ * Reads one side of the input pair, falling back to a neutral intention.
+ * @param {unknown} inputs
+ * @param {number} index
+ * @returns {VolleyInput}
+ */
+function inputFor(inputs, index) {
+  const input = Array.isArray(inputs) ? inputs[index] : undefined;
+  return input ?? { axis: 0, target: null, taps: [] };
+}
+
+/**
+ * Advances the match one tick from a frozen-friendly copy of the state. Both
+ * paddles move from the same old frame before the countdown ticks or the
+ * ball flies; the launch tick displaces the ball only on the following tick.
  * @param {VolleyState} state
- * @param {object} inputs
+ * @param {VolleyInput[]} inputs
  * @returns {VolleyStep}
  */
 export function step(state, inputs) {
@@ -163,8 +231,16 @@ export function step(state, inputs) {
     return { state, effects: [] };
   }
   const next = copyState(state);
+  const flying = next.phase === 'running';
+  next.players = [
+    movePlayer(next.players[0], inputFor(inputs, 0), HUMAN_SPEED),
+    movePlayer(next.players[1], inputFor(inputs, 1), HUMAN_SPEED),
+  ];
   if (next.phase === 'countdown') {
     tickCountdown(next);
+  } else if (flying) {
+    next.ball = advanceBall(next.ball);
+    next.flightAge += 1;
   }
   return { state: next, effects: [] };
 }
