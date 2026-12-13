@@ -246,4 +246,92 @@ describe('volley rules', () => {
       launch.state.ball.vy,
     ]).toEqual(['running', 0, -6, 2]);
   });
+
+  it('spends only the owner bank and bends after the seam', () => {
+    function bankSeed(ballOverrides, playerOverrides) {
+      const seed = newMatch(FIXTURE_PARAMS);
+      seed.phase = 'running';
+      seed.countdown = 0;
+      seed.flightAge = 0;
+      seed.cpuTarget = 160;
+      Object.assign(seed.ball, ballOverrides);
+      for (const [index, overrides] of Object.entries(playerOverrides)) {
+        Object.assign(seed.players[Number(index)], overrides);
+      }
+      return seed;
+    }
+
+    const idleLeft = { axis: 0, target: null, taps: [] };
+    const idleRight = { axis: 0, target: null, taps: [] };
+
+    const empty = bankSeed(
+      { x: 66, y: 126, vx: -6, vy: 0, spin: 0, remaining: 0 },
+      { 0: { y: 120 } },
+    );
+    const banked = step(empty, [{ axis: 0, target: null, taps: [1] }, idleRight]);
+    expect(banked.effects).toEqual(['left', 'bank']);
+    expect(banked.state.ball.vy).toBe(0.75);
+    expect([banked.state.players[0].charged, banked.state.players[0].aim]).toEqual([true, 0]);
+
+    const late = bankSeed(
+      { x: 66, y: 126.125, vx: -6, vy: 0, spin: 0, remaining: 0 },
+      { 0: { y: 120 } },
+    );
+    const lateStep = step(late, [{ axis: 0, target: null, taps: [1] }, idleRight]);
+    expect(lateStep.effects).toEqual(['left']);
+
+    const spent = bankSeed(
+      { x: 66, y: 126, vx: -6, vy: 0, spin: 0, remaining: 0 },
+      {
+        0: { y: 120, charged: true, aim: 0 },
+        1: { charged: true, aim: -1 },
+      },
+    );
+    const spentStep = step(spent, [{ axis: 0, target: null, taps: [-1, -1, 1] }, idleRight]);
+    expect(spentStep.effects).toEqual(['left', 'spend']);
+    expect(spentStep.state.curves).toEqual([1, 0]);
+    expect([spentStep.state.players[0].charged, spentStep.state.players[0].aim]).toEqual([false, 0]);
+    expect([spentStep.state.players[1].charged, spentStep.state.players[1].aim]).toEqual([true, -1]);
+    expect([spentStep.state.ball.spin, spentStep.state.ball.remaining]).toEqual([1, 12]);
+
+    function bendSeed(ballOverrides, paddleIndex, paddleY) {
+      const seed = newMatch(FIXTURE_PARAMS);
+      seed.phase = 'running';
+      seed.countdown = 0;
+      seed.flightAge = 0;
+      seed.cpuTarget = 160;
+      Object.assign(seed.ball, ballOverrides);
+      seed.players[paddleIndex].y = paddleY;
+      return seed;
+    }
+
+    let bendState = bendSeed(
+      { x: 60, y: 40, vx: 6, vy: 0, spin: 1, remaining: 12 },
+      1,
+      144,
+    );
+    for (let i = 0; i < 40; i++) bendState = step(bendState, [idleLeft, idleRight]).state;
+    expect(bendState.ball.y).toBe(40);
+    for (let i = 0; i < 12; i++) bendState = step(bendState, [idleLeft, idleRight]).state;
+    expect(bendState.ball.y).toBe(59.5);
+    for (let i = 0; i < 28; i++) bendState = step(bendState, [idleLeft, idleRight]).state;
+    expect(bendState.ball.y).toBe(143.5);
+
+    let mirrorState = bendSeed(
+      { x: 540, y: 280, vx: -6, vy: 0, spin: -1, remaining: 12 },
+      0,
+      176,
+    );
+    for (let i = 0; i < 40; i++) mirrorState = step(mirrorState, [idleLeft, idleRight]).state;
+    expect(mirrorState.ball.y).toBe(280);
+    for (let i = 0; i < 12; i++) mirrorState = step(mirrorState, [idleLeft, idleRight]).state;
+    expect(mirrorState.ball.y).toBe(260.5);
+    for (let i = 0; i < 28; i++) mirrorState = step(mirrorState, [idleLeft, idleRight]).state;
+    expect(mirrorState.ball.y).toBe(176.5);
+
+    const bounce = bankSeed({ x: 300, y: 319, vx: 6, vy: 1, spin: 1, remaining: 12 }, {});
+    const afterOne = step(bounce, [idleLeft, idleRight]).state;
+    const afterTwo = step(afterOne, [idleLeft, idleRight]).state;
+    expect([afterTwo.ball.y, afterTwo.ball.vy, afterTwo.ball.remaining]).toEqual([318.75, -1, 10]);
+  });
 });

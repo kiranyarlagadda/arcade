@@ -32,7 +32,7 @@
  * @typedef {object} VolleyInput
  * @property {number} axis
  * @property {number|null} target
- * @property {unknown[]} taps
+ * @property {number[]} taps
  */
 
 /**
@@ -154,6 +154,65 @@ export function advanceBall(ball) {
 }
 
 /**
+ * Applies one side's queued hook taps in queue order. An empty bank ignores
+ * every tap; a charged bank selects the tapped direction per tap, and
+ * repeating the held selection disarms it back to neutral.
+ * @param {VolleyPlayer} player
+ * @param {number[]} taps
+ * @returns {VolleyPlayer}
+ */
+export function applyTaps(player, taps) {
+  let aim = player.aim;
+  if (player.charged) {
+    for (const tap of taps) {
+      aim = aim === tap ? 0 : tap;
+    }
+  }
+  return { ...player, aim };
+}
+
+/**
+ * Applies the commanded late bend before one displacement: while spin
+ * movements remain and the ball sits at or beyond halfway in its outgoing
+ * direction, each movement adds the signed spin quarter to the vertical
+ * speed. Reflection never flips the commanded acceleration.
+ * @param {VolleyBall} ball
+ * @returns {VolleyBall}
+ */
+export function accelerate(ball) {
+  if (ball.remaining > 0 && (ball.x - 300) * ball.vx >= 0) {
+    return { ...ball, vy: ball.vy + ball.spin / 4, remaining: ball.remaining - 1 };
+  }
+  return ball;
+}
+
+/**
+ * Settles the contacting side's bank on a successful catch: a spent
+ * selection becomes the flight spin for twelve movements and empties the
+ * bank, otherwise a perfect offset through six fills an empty bank. The
+ * effect appends after the side cue and only the contacting side changes.
+ * @param {VolleyState} s
+ * @param {number} side
+ * @param {number} d
+ * @param {string[]} effects
+ */
+export function settleHook(s, side, d, effects) {
+  const player = s.players[side];
+  const spent = player.charged ? player.aim : 0;
+  s.ball.spin = spent;
+  s.ball.remaining = spent ? 12 : 0;
+  if (spent) {
+    player.charged = false;
+    player.aim = 0;
+    s.curves[side] += 1;
+    effects.push('spend');
+  } else if (!player.charged && Math.abs(d) <= 6) {
+    player.charged = true;
+    effects.push('bank');
+  }
+}
+
+/**
  * Awards one point to the opponent of the losing side, resets every
  * point-level field while preserving match totals, and enters the next
  * countdown or the terminal results phase.
@@ -177,9 +236,9 @@ export function awardPoint(s, loser, effects) {
 
 /**
  * Resolves one arrival exactly at a contact plane after rail handling: a
- * signed offset through 38 inclusive returns the ball inward with fresh spin
- * cleared, otherwise the approach side loses the point. The ball never
- * advances a second time on this tick.
+ * signed offset through 38 inclusive returns the ball inward and settles the
+ * contacting side's bank, otherwise the approach side loses the point. The
+ * ball never advances a second time on this tick.
  * @param {VolleyState} s
  * @param {string[]} effects
  */
@@ -203,11 +262,10 @@ export function resolvePlane(s, effects) {
   const magnitude = RETURN_SPEEDS[Math.min(3, Math.floor(s.rally / 3))];
   ball.vx = side === 0 ? magnitude : -magnitude;
   ball.vy = clamp(d / 8, -MAX_VY, MAX_VY);
-  ball.spin = 0;
-  ball.remaining = 0;
   s.flightAge = 0;
   s.cpuTarget = 160;
   effects.push(side === 0 ? 'left' : 'right');
+  settleHook(s, side, d, effects);
 }
 
 /**
@@ -282,10 +340,12 @@ function inputFor(inputs, index) {
 
 /**
  * Advances the match one tick from a frozen-friendly copy of the state. Both
- * paddles move from the same old frame before the countdown ticks or the
- * ball flies; the launch tick displaces the ball only on the following tick.
- * A flight that reaches a contact plane resolves after rail handling and
- * never advances twice on one tick.
+ * sides' queued hook taps apply before any movement, each independently in
+ * queue order. Both paddles move from the same old frame before the countdown
+ * ticks or the ball flies; the launch tick displaces the ball only on the
+ * following tick. A flight bends before every displacement and a flight that
+ * reaches a contact plane resolves after rail handling and never advances
+ * twice on one tick.
  * @param {VolleyState} state
  * @param {VolleyInput[]} inputs
  * @returns {VolleyStep}
@@ -296,14 +356,21 @@ export function step(state, inputs) {
   }
   const next = copyState(state);
   const flying = next.phase === 'running';
+  const leftInput = inputFor(inputs, 0);
+  const rightInput = inputFor(inputs, 1);
   next.players = [
-    movePlayer(next.players[0], inputFor(inputs, 0), HUMAN_SPEED),
-    movePlayer(next.players[1], inputFor(inputs, 1), HUMAN_SPEED),
+    applyTaps(next.players[0], leftInput.taps),
+    applyTaps(next.players[1], rightInput.taps),
+  ];
+  next.players = [
+    movePlayer(next.players[0], leftInput, HUMAN_SPEED),
+    movePlayer(next.players[1], rightInput, HUMAN_SPEED),
   ];
   const effects = [];
   if (next.phase === 'countdown') {
     tickCountdown(next);
   } else if (flying) {
+    next.ball = accelerate(next.ball);
     next.ball = advanceBall(next.ball);
     next.flightAge += 1;
     resolvePlane(next, effects);
