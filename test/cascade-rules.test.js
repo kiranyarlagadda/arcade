@@ -16,6 +16,7 @@ import {
   crackTick,
   settleTick,
   levelFor,
+  step,
 } from '../src/games/cascade/rules.js';
 
 // Hand-built boards: a fresh 153-byte well, 0 = empty, anything else = filled.
@@ -597,5 +598,206 @@ describe('cascade settle and rollover', () => {
     expect(dropped.board[9 * 14 + 4]).toBe(0);
     expect(dropped.board[9 * 15 + 4]).toBe(1); // y15 x4: one row down
     expect(occupied(dropped.board)).toBe(2);
+  });
+});
+
+describe('cascade step and replay', () => {
+  // Count the filled bytes of a board.
+  const occupied = (b) => {
+    let count = 0;
+    for (let i = 0; i < b.length; i += 1) if (b[i] !== 0) count += 1;
+    return count;
+  };
+
+  // The seeded replay's six choices: no commands at all, left, right, turn,
+  // down and slam, indexed uniformly by the random stream.
+  const CHOICES = Object.freeze([
+    Object.freeze([]),
+    Object.freeze(['left']),
+    Object.freeze(['right']),
+    Object.freeze(['turn']),
+    Object.freeze(['down']),
+    Object.freeze(['slam']),
+  ]);
+
+  // Deterministic PRNG (mulberry32), the same one test/modes.test.js uses,
+  // so the replay is reproducible from seed 1.
+  function makeRng(seed) {
+    let a = seed >>> 0;
+    return function rng() {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Freeze every plain part of a run state so any write by the reducer
+  // throws. The board stays out of the freeze: a populated typed array
+  // cannot be frozen, so its bytes get a saved copy the tick compares
+  // against instead.
+  const freezeState = (state) => {
+    if (state.active !== null) Object.freeze(state.active);
+    Object.freeze(state.marked);
+    return Object.freeze(state);
+  };
+
+  it('replays the opening without leaking fracture input', () => {
+    // --- the gate's opening: kiln seed 1, slam on tick 1 -----------------------
+    let state = initial({ pace: 'kiln', seed: 1 });
+
+    // Tick 1: the B at (3,0) slams fifteen rows down onto the shelf the
+    // funnel floor leaves — two points a row — and locks into a full row 15.
+    state = step(state, ['slam']);
+    expect(state.score).toBe(30); // 2 x 15 rows
+    expect(state.marked).toEqual([15]);
+    expect(state.phase).toBe('crack');
+    expect(state.remaining).toBe(12);
+    expect(state.pieces).toBe(1);
+
+    // Ticks 2..40 send [turn, slam] every tick. Crack and settle ignore all
+    // of it — the fracture input never leaks into the batch or the drop.
+    for (let tick = 2; tick <= 40; tick += 1) {
+      state = step(state, ['turn', 'slam']);
+      if (tick === 13) {
+        // The twelfth crack tick pays: 30 + 1 x 1 x (10 x 7 + 40 x 1²) = 140.
+        expect(state.score).toBe(140);
+        expect(state.seams).toBe(1);
+        expect(state.phase).toBe('settle');
+      }
+      if (tick === 18) {
+        // The settle generation drops the lone (2,14) chip one row: the
+        // gate's blue (2,15) — byte 2, the E, standing on the funnel shelf.
+        expect(state.board[9 * 15 + 2]).toBe(2);
+        expect(state.phase).toBe('settle');
+      }
+      if (tick === 23) {
+        // The next generation drops (2,15) into (2,16) and row 16 fills.
+        expect(state.marked).toEqual([16]);
+        expect(state.phase).toBe('crack');
+      }
+      if (tick === 35) {
+        // 140 + 1 x 2 x (10 x 5 + 40 x 1²) = 320.
+        expect(state.score).toBe(320);
+        expect(state.seams).toBe(2);
+        expect(state.maxChain).toBe(2);
+      }
+    }
+
+    // Tick 40's readings: the empty well, the next piece centred at the top,
+    // and every counter where the fracture left it.
+    expect(state.phase).toBe('fall');
+    expect(state.active).toEqual(piece(2, 3, 0)); // E, width 2, centred: floor((9-2)/2)
+    expect(state.active.rotation).toBe(0);
+    expect(state.fall).toBe(0);
+    expect(Number(state.grounded)).toBe(0);
+    expect(occupied(state.board)).toBe(0);
+    expect(state.pieces).toBe(1);
+    expect(state.seams).toBe(2);
+    expect(state.maxChain).toBe(2);
+    expect(state.wave).toBe(2); // the wave rides through the spawn until the next lock
+
+    // --- the untouched start: gravity alone ------------------------------------
+    // No commands at all. The B rides the period-50 gravity down fifteen
+    // rows — one row every fiftieth tick — grounds out, and locks at 784.
+    state = initial({ pace: 'kiln', seed: 1 });
+    for (let tick = 1; tick <= 823; tick += 1) {
+      state = step(state);
+      if (tick === 784) {
+        // 750 + 34: fifteen descents of fifty ticks, then the thirty-fifth
+        // grounded tick. The lock pays nothing; the score stands at zero.
+        expect(state.pieces).toBe(1);
+        expect(state.score).toBe(0);
+        expect(state.marked).toEqual([15]);
+        expect(state.phase).toBe('crack');
+      }
+      if (tick === 823) {
+        // The batch behind the lock pays 110, the seam it uncovers pays 180
+        // more: 290 by the time the next piece spawns.
+        expect(state.score).toBe(290);
+        expect(state.seams).toBe(2);
+      }
+    }
+
+    // --- the seeded replay: 500 ticks, twice ------------------------------------
+    // One run, tick by tick: the frozen plain input and the saved board copy
+    // must both survive the tick, the pieces and seams deltas are the only
+    // lock and batch signals, and the occupancy invariant — nine floor bytes
+    // plus every stamp minus every erased span — holds on every board.
+    const runReplay = () => {
+      const rng = makeRng(1);
+      let live = initial({ pace: 'kiln', seed: 1 });
+      let stamped = 0; // bytes the locks have added
+      let erased = 0; // bytes the batches have taken away
+      const saved = []; // one frame per tick: the input and its saved copy
+      for (let tick = 1; tick <= 500; tick += 1) {
+        const actions = CHOICES[Math.floor(rng() * CHOICES.length)];
+        const frozen = freezeState(live);
+        const bytes = new Uint8Array(frozen.board); // the saved byte copy
+        const piecesBefore = frozen.pieces;
+        const seamsBefore = frozen.seams;
+        saved.push({
+          state: frozen,
+          bytes,
+          score: frozen.score,
+          pieces: frozen.pieces,
+          seams: frozen.seams,
+          maxChain: frozen.maxChain,
+          level: frozen.level,
+          marked: [...frozen.marked],
+        });
+
+        const next = step(frozen, actions);
+
+        // The frozen input survived the tick: the saved bytes still match.
+        expect(Array.from(frozen.board)).toEqual(Array.from(bytes));
+
+        // The pieces delta is the unique lock signal: the piece that was
+        // falling was stamped whole, whatever pose the tick ended it in.
+        if (next.pieces > piecesBefore) {
+          stamped += MASKS[frozen.active.id].orientations[0].cells.length;
+        }
+        // The seams delta is the unique batch signal: the rows marked before
+        // the tick were erased whole, span width per row.
+        if (next.seams > seamsBefore) {
+          for (const y of frozen.marked) {
+            const [lo, hi] = span(y);
+            erased += hi - lo + 1;
+          }
+        }
+
+        // The occupancy invariant, on every board of every tick.
+        expect(occupied(next.board)).toBe(9 + stamped - erased);
+
+        live = next;
+      }
+
+      // After all 500 ticks, every snapshot saved along the way is untouched.
+      for (const frame of saved) {
+        expect(Array.from(frame.state.board)).toEqual(Array.from(frame.bytes));
+        expect(frame.state.score).toBe(frame.score);
+        expect(frame.state.pieces).toBe(frame.pieces);
+        expect(frame.state.seams).toBe(frame.seams);
+        expect(frame.state.maxChain).toBe(frame.maxChain);
+        expect(frame.state.level).toBe(frame.level);
+        expect(frame.state.marked).toEqual(frame.marked);
+      }
+      return saved;
+    };
+
+    // The replay runs twice; every snapshot of the second run is identical
+    // to the first, tick for tick.
+    const first = runReplay();
+    const second = runReplay();
+    for (let i = 0; i < first.length; i += 1) {
+      expect(Array.from(second[i].state.board)).toEqual(Array.from(first[i].state.board));
+      expect(second[i].score).toBe(first[i].score);
+      expect(second[i].pieces).toBe(first[i].pieces);
+      expect(second[i].seams).toBe(first[i].seams);
+      expect(second[i].maxChain).toBe(first[i].maxChain);
+      expect(second[i].level).toBe(first[i].level);
+      expect(second[i].marked).toEqual(first[i].marked);
+    }
   });
 });

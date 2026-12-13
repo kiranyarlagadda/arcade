@@ -58,6 +58,13 @@
 // and re-enters the crack at twelve; movement alone parks the settle at
 // five again; a generation with neither rolls the level — one step per six
 // seams, capped at ten — and spawns the next piece.
+//
+// One public reducer ties the phases together: step dispatches solely on the
+// entry phase — fall runs a falling tick and locks when it asks, crack and
+// settle run with their inputs unheard, over is absorbing — and every phase
+// hands back fresh copies, so snapshots saved earlier keep their bytes. The
+// pieces and seams counters are the unique lock and batch signals, and the
+// wave rides through the spawn until the next lock zeroes it.
 
 export const COLS = 9;
 export const ROWS = 17;
@@ -530,4 +537,30 @@ export function initial(params) {
     phase: 'fall',
     active: null,
   });
+}
+
+/**
+ * The public reducer: one tick of the run, dispatched solely on the entry
+ * phase. Fall runs one falling tick and locks when the tick asks for it;
+ * crack and settle ignore all actions — the fracture and the drop generation
+ * run with the inputs unheard, the spawn tick included — and over is
+ * absorbing, handing the very same state back. Nothing is written in place:
+ * every phase builds fresh objects, arrays and board copies, so the state
+ * handed in and any snapshot saved earlier keep their bytes. The pieces and
+ * seams counters are the unique lock and batch signals — no extra flag rides
+ * along — and the wave stays put through the spawn until the next lock
+ * zeroes it.
+ * @param {object} state the run state
+ * @param {string[]} [actions] ordered commands for this tick
+ * @returns {object} the next run state
+ */
+export function step(state, actions = []) {
+  if (state.phase === 'fall') {
+    const ticked = fallTick(state, actions);
+    return ticked.lock ? lock(ticked.state) : ticked.state;
+  }
+  if (state.phase === 'crack') return crackTick(state);
+  if (state.phase === 'settle') return settleTick(state);
+  // Over is absorbing: the same state comes back, untouched.
+  return state;
 }
