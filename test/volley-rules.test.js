@@ -135,4 +135,115 @@ describe('volley rules', () => {
       expect(s.flightAge).toBe(1);
     }
   });
+
+  it('resolves rail then inclusive graze then terminal miss', () => {
+    const neutral = [
+      { axis: 0, target: null, taps: [] },
+      { axis: 0, target: null, taps: [] },
+    ];
+
+    function flyingSeed(overrides) {
+      const seed = newMatch(FIXTURE_PARAMS);
+      seed.phase = 'running';
+      seed.countdown = 0;
+      seed.flightAge = 0;
+      seed.cpuTarget = 160;
+      Object.assign(seed.ball, overrides.ball);
+      Object.assign(seed, overrides.rest ?? {});
+      return seed;
+    }
+
+    const graze = flyingSeed({
+      ball: { x: 534, y: 318, vx: 6, vy: 4 },
+    });
+    graze.players[1].y = 288;
+    const grazeStep = step(graze, neutral);
+    expect([
+      grazeStep.state.ball.x,
+      grazeStep.state.ball.y,
+      grazeStep.state.ball.vx,
+      grazeStep.state.ball.vy,
+      grazeStep.state.rally,
+      grazeStep.state.longest,
+      grazeStep.state.flightAge,
+      grazeStep.state.cpuTarget,
+    ]).toEqual([540, 318, -6, 3.75, 1, 1, 0, 160]);
+    expect(grazeStep.effects).toEqual(['right']);
+    expect(grazeStep.state.ball.spin).toBe(0);
+    expect(grazeStep.state.ball.remaining).toBe(0);
+
+    const catchSeed = flyingSeed({
+      ball: { x: 66, y: 134, vx: -6, vy: 0 },
+      rest: { rally: 2 },
+    });
+    catchSeed.players[0].y = 91;
+    const caught = step(catchSeed, [
+      { axis: 1, target: null, taps: [] },
+      { axis: 0, target: null, taps: [] },
+    ]);
+    expect([
+      caught.state.players[0].y,
+      caught.state.rally,
+      caught.state.ball.vx,
+      caught.state.ball.vy,
+      caught.state.ball.x,
+      caught.state.ball.y,
+    ]).toEqual([96, 3, 8, 4, 60, 134]);
+    expect(caught.effects).toEqual(['left']);
+
+    const mirrorSeed = flyingSeed({
+      ball: { x: 534, y: 134, vx: 6, vy: 0 },
+      rest: { rally: 2 },
+    });
+    mirrorSeed.players[1].y = 172;
+    const mirrored = step(mirrorSeed, neutral);
+    expect(mirrored.state.ball.vy).toBe(-4);
+    expect(mirrored.state.ball.vx).toBe(-8);
+    expect(mirrored.effects).toEqual(['right']);
+
+    const terminalSeed = flyingSeed({
+      ball: { x: 66, y: 134.25, vx: -6, vy: 0 },
+      rest: { rally: 2, scores: [6, 6] },
+    });
+    terminalSeed.players[0].y = 91;
+    const terminal = step(terminalSeed, [
+      { axis: 1, target: null, taps: [] },
+      { axis: 0, target: null, taps: [] },
+    ]);
+    expect([
+      terminal.state.scores,
+      terminal.state.phase,
+      terminal.state.winner,
+    ]).toEqual([[6, 7], 'results', 'right']);
+    expect(terminal.effects).toEqual(['point']);
+    expect(step(terminal.state, neutral)).toEqual({ state: terminal.state, effects: [] });
+
+    const nextPointSeed = flyingSeed({
+      ball: { x: 66, y: 134.25, vx: -6, vy: 0 },
+      rest: { rally: 2 },
+    });
+    nextPointSeed.players[0].y = 91;
+    const awarded = step(nextPointSeed, [
+      { axis: 1, target: null, taps: [] },
+      { axis: 0, target: null, taps: [] },
+    ]);
+    expect([awarded.state.scores[0], awarded.state.scores[1]]).toEqual([0, 1]);
+    expect(awarded.state.phase).toBe('countdown');
+    expect(awarded.state.countdown).toBe(60);
+    expect(awarded.effects).toEqual(['point']);
+    expect(awarded.state.receiver).toBe(0);
+
+    let served = awarded.state;
+    for (let i = 0; i < 59; i++) {
+      served = step(served, neutral).state;
+    }
+    expect(served.countdown).toBe(1);
+    const launch = step(served, neutral);
+    expect([
+      launch.state.phase,
+      launch.state.countdown,
+      launch.state.ball.vx,
+      launch.state.ball.vy,
+    ]).toEqual(['running', 0, -6, 2]);
+  });
 });

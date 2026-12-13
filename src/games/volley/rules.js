@@ -1,8 +1,7 @@
 /**
  * Pure match rules for Volley: match creation, point preparation, paddle and
- * ball flight, and the countdown that owns serve authority. No clock, DOM or
- * ambient input. Contact resolution belongs to a later ticket, so a flying
- * ball currently passes through the paddles.
+ * ball flight, contact resolution at the catch planes, and the countdown that
+ * owns serve authority. No clock, DOM or ambient input.
  */
 
 /**
@@ -67,6 +66,12 @@ const PADDLE_MAX_Y = 288;
 const TOP_RAIL_Y = 0;
 const BOTTOM_RAIL_Y = 320;
 const RAIL_FOLD_SPAN = 640;
+const LEFT_PLANE_X = 60;
+const RIGHT_PLANE_X = 540;
+const GRAZE_OFFSET = 38;
+const RETURN_SPEEDS = [6, 8, 10, 12];
+const MAX_VY = 4;
+const POINT_COUNTDOWN = 60;
 
 function freshPlayer() {
   return { y: 160, charged: false, aim: 0 };
@@ -149,6 +154,63 @@ export function advanceBall(ball) {
 }
 
 /**
+ * Awards one point to the opponent of the losing side, resets every
+ * point-level field while preserving match totals, and enters the next
+ * countdown or the terminal results phase.
+ * @param {VolleyState} s
+ * @param {number} loser
+ * @param {string[]} effects
+ */
+export function awardPoint(s, loser, effects) {
+  s.scores[1 - loser] += 1;
+  effects.push('point');
+  preparePoint(s, loser);
+  if (s.scores[0] >= s.params.target || s.scores[1] >= s.params.target) {
+    s.phase = 'results';
+    s.countdown = 0;
+    s.winner = loser === 0 ? 'right' : 'left';
+  } else {
+    s.phase = 'countdown';
+    s.countdown = POINT_COUNTDOWN;
+  }
+}
+
+/**
+ * Resolves one arrival exactly at a contact plane after rail handling: a
+ * signed offset through 38 inclusive returns the ball inward with fresh spin
+ * cleared, otherwise the approach side loses the point. The ball never
+ * advances a second time on this tick.
+ * @param {VolleyState} s
+ * @param {string[]} effects
+ */
+export function resolvePlane(s, effects) {
+  const { ball } = s;
+  let side;
+  if (ball.x === LEFT_PLANE_X && ball.vx < 0) {
+    side = 0;
+  } else if (ball.x === RIGHT_PLANE_X && ball.vx > 0) {
+    side = 1;
+  } else {
+    return;
+  }
+  const d = ball.y - s.players[side].y;
+  if (Math.abs(d) > GRAZE_OFFSET) {
+    awardPoint(s, side, effects);
+    return;
+  }
+  s.rally += 1;
+  s.longest = Math.max(s.longest, s.rally);
+  const magnitude = RETURN_SPEEDS[Math.min(3, Math.floor(s.rally / 3))];
+  ball.vx = side === 0 ? magnitude : -magnitude;
+  ball.vy = clamp(d / 8, -MAX_VY, MAX_VY);
+  ball.spin = 0;
+  ball.remaining = 0;
+  s.flightAge = 0;
+  s.cpuTarget = 160;
+  effects.push(side === 0 ? 'left' : 'right');
+}
+
+/**
  * Assigns the receiver and resets every point-level field. Match totals,
  * phase and countdown are left to the caller.
  * @param {VolleyState} s
@@ -222,6 +284,8 @@ function inputFor(inputs, index) {
  * Advances the match one tick from a frozen-friendly copy of the state. Both
  * paddles move from the same old frame before the countdown ticks or the
  * ball flies; the launch tick displaces the ball only on the following tick.
+ * A flight that reaches a contact plane resolves after rail handling and
+ * never advances twice on one tick.
  * @param {VolleyState} state
  * @param {VolleyInput[]} inputs
  * @returns {VolleyStep}
@@ -236,11 +300,13 @@ export function step(state, inputs) {
     movePlayer(next.players[0], inputFor(inputs, 0), HUMAN_SPEED),
     movePlayer(next.players[1], inputFor(inputs, 1), HUMAN_SPEED),
   ];
+  const effects = [];
   if (next.phase === 'countdown') {
     tickCountdown(next);
   } else if (flying) {
     next.ball = advanceBall(next.ball);
     next.flightAge += 1;
+    resolvePlane(next, effects);
   }
-  return { state: next, effects: [] };
+  return { state: next, effects };
 }
