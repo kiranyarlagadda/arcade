@@ -49,6 +49,15 @@
 // seam per row joins the count, the batch is erased whole and the run
 // settles at five. Without a full row the next piece simply spawns and
 // every bridge stays fused.
+//
+// The settle mirrors the crack: five ticks of timer, then one drop
+// generation. Every chip is rebuilt into a second buffer read from the old
+// board, falling exactly one row when the cell below is playable and empty,
+// so freed space is never reused within a generation and chips far from the
+// fracture drop like any other. A full row in the new board marks the batch
+// and re-enters the crack at twelve; movement alone parks the settle at
+// five again; a generation with neither rolls the level — one step per six
+// seams, capped at ten — and spawns the next piece.
 
 export const COLS = 9;
 export const ROWS = 17;
@@ -348,6 +357,62 @@ export function crackTick(state) {
     remaining: 5,
     phase: 'settle',
   };
+}
+
+/**
+ * The level a seam count rolls to: one step for every six seams, never
+ * past ten. Seams 0..5 sit at level 1, 6..11 at level 2, and so on up to
+ * the cap at 54.
+ * @param {number} seams
+ * @returns {number}
+ */
+export function levelFor(seams) {
+  return Math.min(10, 1 + Math.floor(seams / 6));
+}
+
+/**
+ * One settle tick: the timer decrements once, and only the tick that empties
+ * it runs the drop generation. Every occupied cell is rebuilt into a fresh
+ * board read from the old one — a chip drops exactly one row when the cell
+ * below is playable and empty — so a chip can never follow space another
+ * chip just freed, and chips far from the fracture drop like any other. The
+ * new board decides the phase: any full row marks the batch and re-enters
+ * the crack at twelve, movement alone parks the settle at five again, and a
+ * generation with neither rolls the level and spawns. Outside the settle
+ * phase the tick is a no-op that hands the state back untouched.
+ * @param {object} state the run state
+ * @returns {object} the next run state
+ */
+export function settleTick(state) {
+  if (state.phase !== 'settle') return state;
+
+  const remaining = state.remaining - 1;
+  if (remaining > 0) return { ...state, remaining };
+
+  const old = state.board;
+  const next = new Uint8Array(BOARD_BYTES);
+  let moved = false;
+  for (let y = 0; y < ROWS; y += 1) {
+    const [lo, hi] = span(y);
+    for (let x = lo; x <= hi; x += 1) {
+      const chip = old[COLS * y + x];
+      if (chip === 0) continue;
+      const below = span(y + 1);
+      const drop = below !== null && x >= below[0] && x <= below[1]
+        && old[COLS * (y + 1) + x] === 0;
+      next[COLS * (y + (drop ? 1 : 0)) + x] = chip;
+      if (drop) moved = true;
+    }
+  }
+
+  const full = fullRows(next);
+  if (full.length > 0) {
+    return { ...state, board: next, marked: full, remaining: 12, phase: 'crack' };
+  }
+  if (moved) {
+    return { ...state, board: next, remaining: 5, phase: 'settle' };
+  }
+  return spawn({ ...state, board: next, level: levelFor(state.seams) });
 }
 
 // The opening feed and the bag appended whenever the feed runs short.

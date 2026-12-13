@@ -14,6 +14,8 @@ import {
   fullRows,
   lock,
   crackTick,
+  settleTick,
+  levelFor,
 } from '../src/games/cascade/rules.js';
 
 // Hand-built boards: a fresh 153-byte well, 0 = empty, anything else = filled.
@@ -460,5 +462,140 @@ describe('cascade stamp and fracture', () => {
     expect(doomed.board[9 * 14 + 2]).toBe(1);
     expect(doomed.board[9 * 1 + 4]).toBe(1);
     expect(occupied(doomed.board)).toBe(4);
+  });
+});
+
+describe('cascade settle and rollover', () => {
+  // Count the filled bytes of a board.
+  const occupied = (b) => {
+    let count = 0;
+    for (let i = 0; i < b.length; i += 1) if (b[i] !== 0) count += 1;
+    return count;
+  };
+
+  // A run state on a hand-built board, every counter pinned by hand.
+  const well = (patch = {}) => ({
+    ...initial({ seed: 1 }),
+    score: 0,
+    pieces: 0,
+    seams: 0,
+    maxChain: 0,
+    wave: 0,
+    remaining: 0,
+    marked: [],
+    level: 1,
+    ...patch,
+  });
+
+  it('catches a suspended seam before rolling the level', () => {
+    // --- the gate's opening: row 13 full, the crack timer at twelve ----------
+    const suspended = board();
+    for (let x = 0; x <= 8; x += 1) fill(suspended, x, 13);
+    for (let x = 2; x <= 6; x += 1) fill(suspended, x, 14);
+    fill(suspended, 1, 15);
+    fill(suspended, 7, 15);
+
+    const start = well({
+      board: suspended,
+      marked: [13],
+      remaining: 12,
+      seams: 5,
+      level: 1,
+      phase: 'crack',
+      active: null,
+    });
+
+    // Outside the settle phase the tick is a no-op that hands the state back.
+    const notSettle = { ...start, phase: 'fall' };
+    expect(settleTick(notSettle)).toBe(notSettle);
+
+    // --- ticks 1..12: the crack timer, firing on the twelfth ------------------
+    let state = start;
+    for (let tick = 0; tick < 12; tick += 1) state = crackTick(state);
+    expect(state.score).toBe(130); // 1 x 1 x (10 x 9 + 40 x 1²): row 13, nine cells
+    expect(state.seams).toBe(6);
+    expect(state.wave).toBe(1);
+    expect(state.level).toBe(1);
+    expect(state.phase).toBe('settle');
+    expect(state.marked).toEqual([]);
+    expect(state.remaining).toBe(5);
+    // Row 13 is gone; the suspended bytes on rows 14 and 15 stand.
+    expect(occupied(state.board)).toBe(7);
+    let row13 = 0;
+    for (let x = 0; x < 9; x += 1) if (state.board[9 * 13 + x] !== 0) row13 += 1;
+    expect(row13).toBe(0);
+
+    // --- ticks 13..16: the settle timer drains, nothing moves -----------------
+    for (let tick = 0; tick < 4; tick += 1) state = settleTick(state);
+    expect(state.phase).toBe('settle');
+    expect(state.remaining).toBe(1);
+    expect(occupied(state.board)).toBe(7);
+
+    // --- tick 17: the settle expiry drops the chips and catches the seam -----
+    state = settleTick(state);
+    expect(state.phase).toBe('crack');
+    expect(state.marked).toEqual([15]);
+    expect(state.remaining).toBe(12);
+    // x2..6 fall from row 14 onto row 15; x1 and x7 ride the cutouts and
+    // hold their row. Row 16 stays empty throughout.
+    expect(occupied(state.board)).toBe(7);
+    let row15 = 0;
+    for (let x = 1; x <= 7; x += 1) if (state.board[9 * 15 + x] !== 0) row15 += 1;
+    expect(row15).toBe(7);
+    let row16 = 0;
+    for (let x = 0; x < 9; x += 1) if (state.board[9 * 16 + x] !== 0) row16 += 1;
+    expect(row16).toBe(0);
+
+    // --- ticks 18..28: the second crack drains --------------------------------
+    for (let tick = 0; tick < 11; tick += 1) state = crackTick(state);
+    expect(state.remaining).toBe(1);
+    expect(state.marked).toEqual([15]);
+
+    // --- tick 29: the second expiry; the level is still untouched ------------
+    state = crackTick(state);
+    expect(state.score).toBe(350); // 130 + 1 x 2 x (10 x 7 + 40 x 1²) = 130 + 220
+    expect(state.seams).toBe(7);
+    expect(state.wave).toBe(2);
+    expect(state.maxChain).toBe(2);
+    expect(state.level).toBe(1); // the crack never touches the level
+    expect(state.phase).toBe('settle');
+    expect(state.remaining).toBe(5);
+    expect(occupied(state.board)).toBe(0);
+
+    // --- ticks 30..33: the settle timer drains over the empty well -----------
+    for (let tick = 0; tick < 4; tick += 1) state = settleTick(state);
+    expect(state.remaining).toBe(1);
+    expect(state.phase).toBe('settle');
+
+    // --- tick 34: the expiry finds no seam to catch: roll the level, spawn ---
+    state = settleTick(state);
+    expect(state.phase).toBe('fall');
+    expect(state.active).not.toBe(null);
+    expect(state.level).toBe(2); // min(10, 1 + floor(7 / 6))
+    expect(occupied(state.board)).toBe(0);
+    expect(state.marked).toEqual([]);
+
+    // The gate's later readings: the periods at level 2, and the cap.
+    expect(period(state.level, 'kiln')).toBe(46);
+    expect(period(state.level, 'slow')).toBe(66);
+    expect(levelFor(60)).toBe(10);
+    expect(period(levelFor(60), 'kiln')).toBe(14);
+    expect(period(levelFor(60), 'slow')).toBe(34);
+
+    // --- the one-step fixture: two buffers, one row per chip ------------------
+    // Chips stacked at x4 on rows 13 and 14, timer at one: the expiry drops
+    // the lower chip one row against the old board. The upper chip stands —
+    // packing the column or following the freed space would lose the seam.
+    const stacked = board();
+    fill(stacked, 4, 13);
+    fill(stacked, 4, 14);
+    const oneStep = well({ board: stacked, phase: 'settle', remaining: 1 });
+    const dropped = settleTick(oneStep);
+    expect(dropped.phase).toBe('settle');
+    expect(dropped.remaining).toBe(5); // moved, no full row: settle again
+    expect(dropped.board[9 * 13 + 4]).toBe(1); // y13 stands
+    expect(dropped.board[9 * 14 + 4]).toBe(0);
+    expect(dropped.board[9 * 15 + 4]).toBe(1); // y15 x4: one row down
+    expect(occupied(dropped.board)).toBe(2);
   });
 });
