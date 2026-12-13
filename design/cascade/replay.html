@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cascade · Opening replay</title>
+<style>
+*{box-sizing:border-box}
+html{background:#071018}
+body{margin:0;display:flow-root;min-height:100vh;background:radial-gradient(ellipse at top,#21434b,#071018 75%) fixed;color:#fff0c6;font:15px/1.4 ui-monospace,monospace}
+main{width:min(94vw,980px);margin:3vh auto}
+header,footer,nav,.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header,footer,.bar{justify-content:space-between}
+h1{font:italic 950 clamp(28px,6vw,52px)/1 system-ui;margin:0 0 8px;letter-spacing:-.055em;text-shadow:0 3px #eb603e}
+small{color:#95c0c5;letter-spacing:.1em}
+canvas{display:block;width:min(100%,max(300px,84vh));aspect-ratio:3/2;margin:14px auto;border-radius:6px;box-shadow:0 0 0 5px #030911,0 0 0 6px #567579}
+section{padding:16px 20px;margin:22px auto 0;background:#102831;border-radius:12px;border:1px solid #37555c}
+button,select{min-height:44px;border:1px solid #42636a;border-radius:7px;padding:0 12px;font:inherit;color:inherit;background:#0a1b23;cursor:pointer}
+button:hover,button[aria-pressed=true],button[aria-current=true]{color:#77f4ce;border-color:currentColor}
+button:disabled{opacity:.45}
+#play{background:#74f2cd;color:#071c25;font-weight:bold;min-width:96px}
+input{width:100%;height:36px;margin:0;accent-color:#6ef6d0;cursor:pointer}
+output{font-weight:700;color:#ffce79}
+nav{padding-top:12px;border-top:1px dashed #497177;margin-top:14px}
+nav button{flex:auto;font-size:13px;padding:0 8px}
+#event{color:#9cebd7}
+@media(max-width:580px){section{padding:12px}body{font-size:13px}button,select{padding:0 9px}header small{font-size:9px;letter-spacing:0}h1{margin-bottom:4px}footer{justify-content:flex-start}nav{gap:5px}}
+</style>
+<main>
+<header>
+<div><h1>CASCADE</h1><small>OPENING REPLAY · KILN · SEED 1</small></div>
+<button id="sound" aria-pressed="false">Sound off</button>
+</header>
+<canvas aria-label="Cascade board"></canvas>
+<section>
+<div class="bar"><output id="tick"></output><span id="event"></span></div>
+<input type="range" id="seek" value="0" min="0" max="48" aria-label="Replay tick">
+<footer>
+<div>
+<button id="play">Play</button>
+<button id="prev" aria-label="Previous tick">−1</button>
+<button id="next" aria-label="Next tick">+1</button>
+</div>
+<select id="speed" aria-label="Playback speed">
+<option value="200">1/20 speed</option><option selected value="100">1/10 speed</option><option value="40">1/4 speed</option><option value="10">Real time</option>
+</select>
+</footer>
+<nav aria-label="Jump to a moment"></nav>
+</section>
+</main>
+<script type="module">
+import {initial,step} from '../../src/games/cascade/rules.js';
+import {layout,scene,draw} from '../../src/games/cascade/render.js';
+import {createSound} from '../../src/audio/sound.js';
+
+const el = id => document.getElementById(id);
+const states = [initial({pace:'kiln', seed:1})];
+for (let i=1; i<=48; i++) states.push(step(states[i-1], i===1 || i>40 ? ['slam'] : []));
+const moments = new Map([[0,'Ready'],[1,'First lock'],[13,'First break'],[23,'Second seam'],[35,'Chain ×2'],[40,'Next piece'],[48,'Game over']]);
+const canvas = document.querySelector('canvas');
+const audio = createSound('cascade');
+let tick = 0, timer, enabled = false;
+function paint() {
+  const box = layout(canvas.clientWidth, canvas.clientHeight, devicePixelRatio);
+  if (canvas.width !== box.backingWidth) canvas.width = box.backingWidth;
+  if (canvas.height !== box.backingHeight) canvas.height = box.backingHeight;
+  draw(canvas.getContext('2d'), scene(states[Math.max(0,tick-1)], states[tick]), box, 0, true);
+}
+function show(i, audible=false) {
+  tick = Math.max(0,Math.min(i,48));
+  const state = states[tick];
+  const before = states[tick-1];
+  if (audible && before && enabled) {
+    if (state.pieces > before.pieces) audio.play('lock');
+    if (state.seams > before.seams) audio.play('fracture',state.wave);
+    if (state.phase === 'over') audio.play('over');
+  }
+  el('seek').value = tick;
+  el('tick').textContent = 'TICK ' + String(tick).padStart(2,'0') + ' / 48';
+  el('event').textContent = (moments.get(tick) ?? state.phase) + ' · ' + state.score + ' pts';
+  el('prev').disabled = tick === 0;
+  el('next').disabled = tick === 48;
+  for (const button of document.querySelectorAll('nav button')) button.setAttribute('aria-current',String(+button.value===tick));
+  paint();
+  if (tick===48) pause();
+}
+function pause() {
+  clearInterval(timer);
+  timer = undefined;
+  el('play').textContent = tick===48 ? 'Replay' : 'Play';
+}
+function jump(i) {
+  audio.stop();
+  show(i);
+  pause();
+}
+function play() {
+  if (tick===48) show(0);
+  el('play').textContent='Pause';
+  timer=setInterval(()=>show(tick+1,true),Number(el('speed').value));
+}
+for (const [i,name] of moments) {
+  const button=document.createElement('button');
+  button.value=i;
+  button.textContent=name;
+  button.onclick=()=>jump(i);
+  document.querySelector('nav').append(button);
+}
+el('sound').onclick=()=>{
+  enabled=!enabled;
+  audio.setEnabled(enabled);
+  if (enabled) audio.unlock();
+  el('sound').setAttribute('aria-pressed',String(enabled));
+  el('sound').textContent=enabled?'Sound on':'Sound off';
+};
+el('play').onclick=()=>timer ? pause() : play();
+el('speed').onchange=()=>{ if (timer) {pause();play();} };
+el('prev').onclick=()=>jump(tick-1);
+el('next').onclick=()=>jump(tick+1);
+el('seek').oninput=e=>jump(+e.target.value);
+document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();audio.stop();}});
+new ResizeObserver(paint).observe(canvas);
+show(0);
+</script>
+</html>

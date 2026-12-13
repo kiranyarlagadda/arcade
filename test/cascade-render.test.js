@@ -203,10 +203,11 @@ describe('cascade render', () => {
 it('keeps the score and both previews clear of the touch pads', () => {
   const state = initial({ seed: 1 });
   const data = { ...scene(state, state), score: 12345678, best: 23456789 };
-  for (const [width, height] of [[320, 213], [360, 240], [540, 360], [600, 400], [960, 640]]) {
+  for (const [width, height] of [[300, 200], [320, 213], [360, 240], [540, 360], [600, 400], [960, 640]]) {
     const box = layout(width, height, 1);
     const {ctx, calls} = mockContext();
     draw(ctx, data, box);
+    expect(box.previews.height).toBeGreaterThanOrEqual(26);
     const text = methodCalls(calls, 'fillText');
     expect(text.map(c => c.args[0])).toEqual(expect.arrayContaining(['12345678', '23456789']));
     expect(box.hud.y + box.hud.height).toBeLessThanOrEqual(box.pads?.y ?? height);

@@ -189,7 +189,7 @@ export function layout(width, height, dpr) {
     // The right column, above the pads, splits into a preview strip and the
     // readouts under it.
     const column = Math.max(0, padsY - MARGIN - GUTTER);
-    const strip = Math.min(40, Math.max(0, column - 50 - GUTTER));
+    const strip = Math.min(column, 40, Math.max(26, column - 50 - GUTTER));
     // A host too small for even one cell yields 0, and the painter skips it.
     const cell = Math.max(
       0,
