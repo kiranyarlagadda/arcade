@@ -58,12 +58,18 @@ for (let i=1; i<=48; i++) states.push(step(states[i-1], i===1 || i>40 ? ['slam']
 const moments = new Map([[0,'Ready'],[1,'First lock'],[13,'First break'],[23,'Second seam'],[35,'Chain ×2'],[40,'Next piece'],[48,'Game over']]);
 const canvas = document.querySelector('canvas');
 const audio = createSound('cascade');
-let tick = 0, timer, enabled = false;
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+let tick = 0, timer, enabled = false, fraction = 0;
 function paint() {
   const box = layout(canvas.clientWidth, canvas.clientHeight, devicePixelRatio);
   if (canvas.width !== box.backingWidth) canvas.width = box.backingWidth;
   if (canvas.height !== box.backingHeight) canvas.height = box.backingHeight;
-  draw(canvas.getContext('2d'), scene(states[Math.max(0,tick-1)], states[tick]), box, 0, true);
+  // For all five settle ticks, compare with the board before that drop.
+  // Comparing only adjacent frames would snap chips home on the second tick.
+  let start = tick;
+  while (start > 0 && states[start-1].board === states[tick].board) start--;
+  const previous = states[Math.max(0,start-1)];
+  draw(canvas.getContext('2d'), scene(previous, states[tick]), box, fraction, reduced.matches);
 }
 function show(i, audible=false) {
   tick = Math.max(0,Math.min(i,48));
@@ -84,19 +90,33 @@ function show(i, audible=false) {
   if (tick===48) pause();
 }
 function pause() {
-  clearInterval(timer);
+  cancelAnimationFrame(timer);
   timer = undefined;
   el('play').textContent = tick===48 ? 'Replay' : 'Play';
 }
 function jump(i) {
   audio.stop();
+  fraction=0;
   show(i);
   pause();
 }
 function play() {
-  if (tick===48) show(0);
+  if (tick===48) { fraction=0; show(0); }
   el('play').textContent='Pause';
-  timer=setInterval(()=>show(tick+1,true),Number(el('speed').value));
+  let last = performance.now();
+  function frame(now) {
+    const elapsed = Math.max(0, Math.min(100, now - last));
+    last = now;
+    fraction += elapsed / Number(el('speed').value);
+    while (fraction >= 1 && tick < 48) {
+      fraction--;
+      show(tick+1, true);
+    }
+    if (tick === 48) return;
+    if (!reduced.matches) paint();
+    timer = requestAnimationFrame(frame);
+  }
+  timer = requestAnimationFrame(frame);
 }
 for (const [i,name] of moments) {
   const button=document.createElement('button');
@@ -113,7 +133,7 @@ el('sound').onclick=()=>{
   el('sound').textContent=enabled?'Sound on':'Sound off';
 };
 el('play').onclick=()=>timer ? pause() : play();
-el('speed').onchange=()=>{ if (timer) {pause();play();} };
+
 el('prev').onclick=()=>jump(tick-1);
 el('next').onclick=()=>jump(tick+1);
 el('seek').oninput=e=>jump(+e.target.value);
