@@ -11,6 +11,9 @@ import {
   initial,
   period,
   fallTick,
+  fullRows,
+  lock,
+  crackTick,
 } from '../src/games/cascade/rules.js';
 
 // Hand-built boards: a fresh 153-byte well, 0 = empty, anything else = filled.
@@ -345,5 +348,117 @@ describe('cascade fall tick', () => {
     const idle2 = fallTick(noPiece, ['left']);
     expect(idle2.state).toBe(noPiece);
     expect(idle2.lock).toBe(false);
+  });
+});
+
+describe('cascade stamp and fracture', () => {
+  // Count the filled bytes of a board.
+  const occupied = (b) => {
+    let count = 0;
+    for (let i = 0; i < b.length; i += 1) if (b[i] !== 0) count += 1;
+    return count;
+  };
+
+  // A run state on a hand-built board, every counter pinned by hand.
+  const well = (patch = {}) => ({
+    ...initial({ seed: 1 }),
+    score: 0,
+    pieces: 0,
+    seams: 0,
+    maxChain: 0,
+    wave: 0,
+    remaining: 0,
+    marked: [],
+    level: 1,
+    ...patch,
+  });
+
+  it('scores both stepped seams together only on expiry', () => {
+    // --- the gate's board: row 15 full at x1..7, row 16 at x2 and x6 ---------
+    const stepped = board();
+    for (let x = 1; x <= 7; x += 1) fill(stepped, x, 15);
+    fill(stepped, 2, 16);
+    fill(stepped, 6, 16);
+
+    // A wave left over from an earlier crack: the lock must zero it.
+    const locked = lock(well({
+      board: stepped,
+      seams: 5,
+      wave: 1,
+      active: piece(1, 3, 16),
+    }));
+
+    // The stamp: B at (3,16) fills x3..5 of row 16 over a copy of the board.
+    expect(stepped[9 * 16 + 3]).toBe(0); // the input board is untouched
+    expect(locked.board[9 * 16 + 3]).toBe(1);
+    expect(locked.board[9 * 16 + 4]).toBe(1);
+    expect(locked.board[9 * 16 + 5]).toBe(1);
+    expect(occupied(locked.board)).toBe(12); // 7 + 2 before the stamp, 3 stamped
+
+    // The lock itself: one piece counted, no active, wave zeroed, both stepped
+    // seams marked ascending, and the crack timer parked at 12 unfired.
+    expect(locked.pieces).toBe(1);
+    expect(locked.active).toBe(null);
+    expect(locked.wave).toBe(0);
+    expect(locked.marked).toEqual([15, 16]);
+    expect(locked.remaining).toBe(12);
+    expect(locked.phase).toBe('crack');
+    expect(locked.score).toBe(0);
+
+    // --- eleven ticks: the timer alone runs ----------------------------------
+    let crackState = locked;
+    for (let tick = 0; tick < 11; tick += 1) crackState = crackTick(crackState);
+    expect(occupied(crackState.board)).toBe(12); // nothing erased before expiry
+    expect(crackState.score).toBe(0);
+    expect(crackState.remaining).toBe(1);
+    expect(crackState.phase).toBe('crack');
+    expect(crackState.seams).toBe(5);
+    expect(crackState.wave).toBe(0);
+
+    // --- the twelfth tick fires everything at once ---------------------------
+    const expired = crackTick(crackState);
+    expect(occupied(expired.board)).toBe(0); // the whole batch erased together
+    expect(expired.score).toBe(280); // 1 x 1 x (10 x 12 + 40 x 2²) = 120 + 160
+    expect(expired.seams).toBe(7); // 5 + the two marked rows
+    expect(expired.wave).toBe(1);
+    expect(expired.maxChain).toBe(1);
+    expect(expired.level).toBe(1); // the crack never touches the level
+    expect(expired.marked).toEqual([]);
+    expect(expired.remaining).toBe(5);
+    expect(expired.phase).toBe('settle');
+
+    // --- no full row: the stamp still lands and the next piece spawns --------
+    const openBoard = board();
+    const opened = lock(well({ board: openBoard, active: piece(1, 0, 14) }));
+    expect(opened.phase).toBe('fall');
+    expect(opened.active).toEqual(piece(2, 3, 0)); // E centred, rotation zero
+    expect(opened.pieces).toBe(1);
+    expect(opened.score).toBe(0); // no placement bonus
+    expect(opened.board[9 * 14 + 0]).toBe(1);
+    expect(opened.board[9 * 14 + 1]).toBe(1);
+    expect(opened.board[9 * 14 + 2]).toBe(1);
+    expect(opened.board[9 * 15 + 0]).toBe(0); // nothing spilled into row 15
+    let row15 = 0;
+    for (let x = 0; x < 9; x += 1) if (opened.board[9 * 15 + x] !== 0) row15 += 1;
+    expect(row15).toBe(0);
+
+    // --- a lock can lose on its own spawn, stamp and count intact ------------
+    const doomedBoard = board();
+    fill(doomedBoard, 4, 1); // inside the E mask at the centred spawn
+    const doomed = lock(well({
+      board: doomedBoard,
+      feed: 'E',
+      score: 7,
+      active: piece(1, 0, 14),
+    }));
+    expect(doomed.phase).toBe('over');
+    expect(doomed.active).toBe(null);
+    expect(doomed.pieces).toBe(1);
+    expect(doomed.score).toBe(7);
+    expect(doomed.board[9 * 14 + 0]).toBe(1);
+    expect(doomed.board[9 * 14 + 1]).toBe(1);
+    expect(doomed.board[9 * 14 + 2]).toBe(1);
+    expect(doomed.board[9 * 1 + 4]).toBe(1);
+    expect(occupied(doomed.board)).toBe(4);
   });
 });

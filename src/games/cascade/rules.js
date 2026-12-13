@@ -40,6 +40,15 @@
 // the running seed, so a restart replays the same opening. Admission is
 // strict: the piece spawns centred at the top, rotation zero, and if that
 // position does not fit the run is over — no stamping, no rescue shifts.
+//
+// A lock stamps the settled mask into a copy of the well, counts the piece
+// once and zeroes the wave. Full playable rows are then marked and the run
+// enters crack at twelve; each tick spends one, and only the tick that
+// empties the timer pays: level times the wave times ten per playable cell
+// across the batch plus forty per marked row squared joins the score, one
+// seam per row joins the count, the batch is erased whole and the run
+// settles at five. Without a full row the next piece simply spawns and
+// every bridge stays fused.
 
 export const COLS = 9;
 export const ROWS = 17;
@@ -248,6 +257,97 @@ export function fallTick(state, actions = []) {
     ? 0
     : Number(state.grounded || 0) + 1;
   return { state: { ...state, active, fall, grounded, score }, lock: grounded >= 35 };
+}
+
+/**
+ * The rows the board holds completely full, ascending: a row counts only
+ * when every cell of its playable span is filled, so the chamfered sockets
+ * never hold a row back.
+ * @param {Uint8Array} board 153 bytes, row-major at 9y + x
+ * @returns {number[]} the full row indices, ascending
+ */
+export function fullRows(board) {
+  const full = [];
+  for (let y = 0; y < ROWS; y += 1) {
+    const [lo, hi] = span(y);
+    let filled = true;
+    for (let x = lo; x <= hi; x += 1) {
+      if (board[COLS * y + x] === 0) {
+        filled = false;
+        break;
+      }
+    }
+    if (filled) full.push(y);
+  }
+  return full;
+}
+
+/**
+ * Lock the active piece: stamp its final mask into a copy of the board,
+ * count the piece once, clear the active and zero the wave, then scan the
+ * playable spans ascending. Without a full row the next piece simply spawns
+ * and every bridge stays fused; otherwise every full row is stored and the
+ * run enters crack at twelve, the timer never decremented on entry. A lock
+ * that loses on its own spawn still keeps the stamped bytes, the points and
+ * the counted piece. Returns a new state; the input is not touched.
+ * @param {object} state the run state
+ * @returns {object} the next run state
+ */
+export function lock(state) {
+  const stamped = new Uint8Array(state.board);
+  for (const [cx, cy] of cellsOf(state.active)) {
+    stamped[COLS * (state.active.y + cy) + state.active.x + cx] = state.active.id;
+  }
+  const locked = {
+    ...state,
+    board: stamped,
+    pieces: state.pieces + 1,
+    active: null,
+    wave: 0,
+  };
+  const full = fullRows(stamped);
+  if (full.length === 0) return spawn(locked);
+  return { ...locked, marked: full, remaining: 12, phase: 'crack' };
+}
+
+/**
+ * One crack tick: the timer decrements once and nothing else moves. Only
+ * the tick that empties the timer fires the batch: the wave grows by one,
+ * the marked rows are counted along with the playable cells across them,
+ * the level times the wave times ten per cell plus forty per marked row
+ * squared joins the score, one seam per marked row joins the count,
+ * maxChain follows the wave, the batch is erased whole, the marks clear
+ * and the run settles at five. The level is never touched here.
+ * @param {object} state the run state
+ * @returns {object} the next run state
+ */
+export function crackTick(state) {
+  const remaining = state.remaining - 1;
+  if (remaining > 0) return { ...state, remaining };
+
+  const wave = state.wave + 1;
+  const marked = state.marked;
+  const rows = marked.length;
+  let cells = 0;
+  for (const y of marked) {
+    const [lo, hi] = span(y);
+    cells += hi - lo + 1;
+  }
+  const cleared = new Uint8Array(state.board);
+  for (const y of marked) {
+    for (let x = 0; x < COLS; x += 1) cleared[COLS * y + x] = 0;
+  }
+  return {
+    ...state,
+    board: cleared,
+    wave,
+    score: state.score + state.level * wave * (10 * cells + 40 * rows * rows),
+    seams: state.seams + rows,
+    maxChain: Math.max(state.maxChain, wave),
+    marked: [],
+    remaining: 5,
+    phase: 'settle',
+  };
 }
 
 // The opening feed and the bag appended whenever the feed runs short.
