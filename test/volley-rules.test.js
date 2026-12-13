@@ -12,6 +12,71 @@ function deepFreeze(value) {
   return value;
 }
 
+const OPENING_PARAMS = { mode: 'solo', level: 'normal', target: 7 };
+
+/**
+ * Compact, exactly comparable projection of one frame of the match.
+ * @param {object} s
+ */
+function projectFrame(s) {
+  return {
+    phase: s.phase,
+    countdown: s.countdown,
+    scores: [...s.scores],
+    left: [s.players[0].y, s.players[0].charged, s.players[0].aim],
+    right: [s.players[1].y, s.players[1].charged, s.players[1].aim],
+    ball: [s.ball.x, s.ball.y, s.ball.vx, s.ball.vy, s.ball.spin, s.ball.remaining],
+    flightAge: s.flightAge,
+    cpuTarget: s.cpuTarget,
+    rally: s.rally,
+    longest: s.longest,
+    curves: [...s.curves],
+    winner: s.winner,
+    receiver: s.receiver,
+  };
+}
+
+/**
+ * One scripted tick of both sides' inputs, frozen so no rule can write back
+ * into the command it reads.
+ * @param {number} axis
+ * @param {number[]} taps
+ */
+function frozenInput(axis, taps) {
+  return deepFreeze({ axis, target: null, taps: deepFreeze([...taps]) });
+}
+
+/**
+ * Drives the public match API for a whole run and retains every frame with the
+ * effects that produced it. The seed is frozen before the first step so a rule
+ * that wrote into its input would throw instead of leaking.
+ * @param {object} params
+ * @param {(tick: number) => [object, object]} script
+ * @param {number} ticks
+ */
+function replayRun(params, script, ticks) {
+  const seed = deepFreeze(newMatch(params));
+  const frames = [{ tick: 0, frame: projectFrame(seed), effects: [] }];
+  let state = seed;
+  for (let tick = 1; tick <= ticks; tick++) {
+    const [left, right] = script(tick);
+    const result = step(state, deepFreeze([left, right]));
+    state = result.state;
+    frames.push({ tick, frame: projectFrame(state), effects: [...result.effects] });
+  }
+  return { seed, frames };
+}
+
+/**
+ * The opening script: left holds up for the first eight ticks, taps the down
+ * hook once on tick 101 and holds up again from 181 to 196; right is silent.
+ * @param {number} tick
+ */
+function openingScript(tick) {
+  const axis = tick <= 8 || (tick >= 181 && tick <= 196) ? -1 : 0;
+  return [frozenInput(axis, tick === 101 ? [1] : []), frozenInput(0, [])];
+}
+
 describe('volley rules', () => {
   it('launches exactly once on countdown tick sixty', () => {
     const initial = newMatch(FIXTURE_PARAMS);
@@ -333,5 +398,113 @@ describe('volley rules', () => {
     const afterOne = step(bounce, [idleLeft, idleRight]).state;
     const afterTwo = step(afterOne, [idleLeft, idleRight]).state;
     expect([afterTwo.ball.y, afterTwo.ball.vy, afterTwo.ball.remaining]).toEqual([318.75, -1, 10]);
+  });
+
+  it('replays the opening through the accelerated third return', () => {
+    const first = replayRun(OPENING_PARAMS, openingScript, 320);
+    const second = replayRun(OPENING_PARAMS, openingScript, 320);
+
+    expect(first.frames).toHaveLength(321);
+    expect(second.frames).toEqual(first.frames);
+    expect(projectFrame(first.seed)).toEqual(first.frames[0].frame);
+
+    const at = (tick) => first.frames[tick].frame;
+    const effectsAt = (tick) => first.frames[tick].effects;
+
+    expect(at(8).left[0]).toBe(120);
+    expect(at(60).ball).toEqual([300, 160, -6, -1, 0, 0]);
+    expect(at(61).ball).toEqual([294, 159, -6, -1, 0, 0]);
+
+    expect(at(100).ball).toEqual([60, 120, 6, 0, 0, 0]);
+    expect([at(100).rally, at(100).longest, at(100).flightAge, at(100).cpuTarget]).toEqual([1, 1, 0, 160]);
+    expect([at(100).left, at(100).right]).toEqual([[120, true, 0], [160, false, 0]]);
+    expect(effectsAt(100)).toEqual(['left', 'bank']);
+
+    expect(at(101).left[2]).toBe(1);
+    expect(effectsAt(101)).toEqual([]);
+
+    expect([at(115).cpuTarget, at(115).right[0]]).toEqual([160, 160]);
+    expect([at(116).cpuTarget, at(116).right[0]]).toEqual([136, 156]);
+
+    expect(at(180).ball).toEqual([540, 120, -6, -2, 0, 0]);
+    expect([at(180).rally, at(180).flightAge, at(180).cpuTarget, at(180).right[0]]).toEqual([2, 0, 160, 136]);
+    expect(effectsAt(180)).toEqual(['right']);
+
+    expect(at(240).ball).toEqual([180, 0, -6, 2, 0, 0]);
+    expect(effectsAt(240)).toEqual([]);
+
+    expect(at(260).ball).toEqual([60, 40, 8, 0, 1, 12]);
+    expect([at(260).rally, at(260).longest, at(260).curves, at(260).left]).toEqual([3, 3, [1, 0], [40, false, 0]]);
+    expect(effectsAt(260)).toEqual(['left', 'spend']);
+
+    expect([at(276).cpuTarget, at(276).right[0]]).toEqual([32, 156]);
+    expect([at(291).cpuTarget, at(291).right[0]]).toEqual([32, 96]);
+
+    expect(at(290).ball).toEqual([300, 40, 8, 0, 1, 12]);
+    expect(at(291).ball).toEqual([308, 40.25, 8, 0.25, 1, 11]);
+    expect(at(302).ball).toEqual([396, 59.5, 8, 3, 1, 0]);
+
+    expect([at(305).ball, at(305).flightAge, at(305).right[0]]).toEqual([
+      [420, 68.5, 8, 3, 1, 0],
+      45,
+      40,
+    ]);
+    expect([at(306).cpuTarget, at(306).right[0]]).toEqual([89.5, 44]);
+    expect([at(318).cpuTarget, at(318).right[0]]).toEqual([89.5, 89.5]);
+
+    expect(at(320).ball).toEqual([540, 113.5, -8, 3, 0, 0]);
+    expect([at(320).rally, at(320).longest, at(320).flightAge, at(320).cpuTarget]).toEqual([4, 4, 0, 160]);
+    expect([at(320).right[0], at(320).curves]).toEqual([89.5, [1, 0]]);
+    expect(effectsAt(320)).toEqual(['right']);
+
+    const still = replayRun(OPENING_PARAMS, () => [frozenInput(0, []), frozenInput(0, [])], 100);
+    expect(still.frames[100].frame.scores).toEqual([0, 1]);
+    expect([still.frames[100].frame.left, still.frames[100].frame.right]).toEqual([
+      [160, false, 0],
+      [160, false, 0],
+    ]);
+    expect(still.frames[100].effects).toEqual(['point']);
+  });
+
+  it('resets every point-level field after a miss', () => {
+    const idle = [
+      { axis: 0, target: null, taps: [] },
+      { axis: 0, target: null, taps: [] },
+    ];
+    const seed = newMatch(FIXTURE_PARAMS);
+    seed.phase = 'running';
+    seed.countdown = 0;
+    seed.scores = [3, 2];
+    seed.rally = 5;
+    seed.longest = 5;
+    seed.curves = [2, 1];
+    seed.ball.x = 66;
+    seed.ball.y = 134.25;
+    seed.ball.vx = -6;
+    seed.players[0].y = 91;
+
+    const missed = step(seed, idle);
+    expect(missed.effects).toEqual(['point']);
+    expect(missed.state.scores).toEqual([3, 3]);
+    expect(missed.state.phase).toBe('countdown');
+    expect(missed.state.countdown).toBe(60);
+    expect(missed.state.players).toEqual([
+      { y: 160, charged: false, aim: 0 },
+      { y: 160, charged: false, aim: 0 },
+    ]);
+    expect(missed.state.ball).toEqual({ x: 300, y: 160, vx: 0, vy: 0, spin: 0, remaining: 0 });
+    expect([missed.state.rally, missed.state.flightAge, missed.state.cpuTarget]).toEqual([0, 0, 160]);
+    expect([missed.state.longest, missed.state.curves, missed.state.winner, missed.state.receiver]).toEqual([
+      5,
+      [2, 1],
+      null,
+      0,
+    ]);
+
+    let served = missed.state;
+    for (let i = 0; i < 59; i++) served = step(served, idle).state;
+    expect(served.countdown).toBe(1);
+    const launch = step(served, idle);
+    expect([launch.state.phase, launch.state.ball.vx, launch.state.ball.vy]).toEqual(['running', -6, 1]);
   });
 });
