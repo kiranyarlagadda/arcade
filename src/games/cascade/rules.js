@@ -22,6 +22,15 @@
 // with y unchanged, and takes the first offset that fits. When none fits, the
 // original piece comes back untouched. Landing walks the piece down one legal
 // row per probe until the next row down fails.
+//
+// Pieces arrive from a feed: a string of letters over B, E, W, P, F. A fresh
+// well opens BEF, and admitting a piece draws the head; whenever fewer than
+// two letters remain, one fresh bag — BBEEWPF, Fisher-Yates shuffled — is
+// appended. The shuffle runs the same linear congruential generator the
+// synthesised sound uses, advanced before every swap, and the state carries
+// the running seed, so a restart replays the same opening. Admission is
+// strict: the piece spawns centred at the top, rotation zero, and if that
+// position does not fit the run is over — no stamping, no rescue shifts.
 
 export const COLS = 9;
 export const ROWS = 17;
@@ -162,4 +171,121 @@ export function landing(board, piece) {
     y += 1;
   }
   return { id: piece.id, x: piece.x, y, rotation: piece.rotation };
+}
+
+// The opening feed and the bag appended whenever the feed runs short.
+const FEED_START = 'BEF';
+const BAG = 'BBEEWPF';
+
+// The LCG pair the synthesised sound uses, same constants, same order.
+const LCG_MULT = 1664525;
+const LCG_INC = 1013904223;
+const LCG_MOD = 4294967296; // 2^32
+
+// The nine E bytes a fresh well starts with, all inside the funnel the
+// cutouts leave: one on row 14, four on row 15, four on row 16.
+const FLOOR_E = Object.freeze([
+  Object.freeze([2, 14]),
+  Object.freeze([1, 15]), Object.freeze([2, 15]), Object.freeze([6, 15]), Object.freeze([7, 15]),
+  Object.freeze([3, 16]), Object.freeze([4, 16]), Object.freeze([5, 16]), Object.freeze([6, 16]),
+]);
+
+/** The E mask's id, so the floor bytes say E without spelling out a 2. */
+const E_ID = MASKS[2].id;
+
+/** Piece id by feed letter, read off MASKS so the ids live in one place. */
+const ID_BY_LETTER = Object.freeze(
+  Object.fromEntries(Object.values(MASKS).map((mask) => [mask.name, mask.id])),
+);
+
+/**
+ * Normalise run params. Pace is kiln unless it is slow; the seed becomes an
+ * integer in 1..9999 — anything non-finite falls back to 1, then the value
+ * is clamped and truncated. Audio stays outside the rules entirely: nothing
+ * here reads or writes sound.
+ * @param {{ pace?: string, seed?: number }} [params]
+ * @returns {{ pace: string, seed: number }}
+ */
+export function normalize(params = {}) {
+  const seed = Number.isFinite(params.seed) ? params.seed : 1;
+  return {
+    pace: params.pace === 'slow' ? 'slow' : 'kiln',
+    seed: Math.trunc(Math.min(9999, Math.max(1, seed))),
+  };
+}
+
+/**
+ * One fresh bag, Fisher-Yates shuffled with the kiln LCG: the seed advances
+ * before every swap, and i counts down from the last index to 1, swapping
+ * with floor((i+1)·s / 2^32). Returns the shuffled bag and the final seed.
+ * @param {number} s the running seed
+ * @returns {[string, number]} the new bag and the final s
+ */
+export function shuffle(s) {
+  const bag = BAG.split('');
+  let seed = s;
+  for (let i = bag.length - 1; i >= 1; i -= 1) {
+    seed = (Math.imul(LCG_MULT, seed) + LCG_INC) >>> 0;
+    const j = Math.floor(((i + 1) * seed) / LCG_MOD);
+    [bag[i], bag[j]] = [bag[j], bag[i]];
+  }
+  return [bag.join(''), seed];
+}
+
+/**
+ * Admit the next piece: draw the feed head, and when fewer than two letters
+ * remain, append one fresh shuffled bag and carry its final seed. The piece
+ * spawns centred at the top, rotation zero, with fall and grounded reset.
+ * Admission checks only the occupied mask cells; if the spawn position is
+ * illegal the run ends — phase over, active null — with no stamping and no
+ * rescue shifts. Returns a new state; the input is not touched.
+ * @param {object} state the run state
+ * @returns {object} the next run state
+ */
+export function spawn(state) {
+  const [letter, ...rest] = state.feed;
+  let feed = rest.join('');
+  let seed = state.seed;
+  if (feed.length < 2) {
+    const [bag, nextSeed] = shuffle(seed);
+    feed += bag;
+    seed = nextSeed;
+  }
+  const id = ID_BY_LETTER[letter];
+  const width = MASKS[id].orientations[0].width;
+  const active = { id, x: Math.floor((COLS - width) / 2), y: 0, rotation: 0 };
+  const next = { ...state, feed, seed, fall: 0, grounded: false };
+  if (!fits(state.board, active)) return { ...next, active: null, phase: 'over' };
+  return { ...next, active, phase: 'fall' };
+}
+
+/**
+ * A fresh well: nine E bytes in the chamfered floor, feed BEF, the seed from
+ * the normalised params, every counter zeroed, and the first piece already
+ * spawned. Returns a new state.
+ * @param {{ pace?: string, seed?: number }} params
+ * @returns {object} the new run state
+ */
+export function initial(params) {
+  const { pace, seed } = normalize(params);
+  const cells = new Uint8Array(BOARD_BYTES);
+  for (const [x, y] of FLOOR_E) cells[COLS * y + x] = E_ID;
+  return spawn({
+    board: cells,
+    feed: FEED_START,
+    seed,
+    pace,
+    score: 0,
+    pieces: 0,
+    seams: 0,
+    maxChain: 0,
+    wave: 0,
+    fall: 0,
+    grounded: false,
+    remaining: 0,
+    marked: [],
+    level: 1,
+    phase: 'fall',
+    active: null,
+  });
 }
