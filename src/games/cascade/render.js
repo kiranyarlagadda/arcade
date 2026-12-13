@@ -189,7 +189,7 @@ export function layout(width, height, dpr) {
     // The right column, above the pads, splits into a preview strip and the
     // readouts under it.
     const column = Math.max(0, padsY - MARGIN - GUTTER);
-    const strip = Math.min(40, column);
+    const strip = Math.min(40, Math.max(0, column - 50 - GUTTER));
     // A host too small for even one cell yields 0, and the painter skips it.
     const cell = Math.max(
       0,
@@ -224,6 +224,7 @@ export function layout(width, height, dpr) {
   );
   const boardX = Math.round((w - cell * COLS) / 2);
   const boardY = Math.round((h - cell * ROWS) / 2);
+  const gutter = Math.min(32, boardX - rail - 4);
   return Object.freeze({
     width: w,
     height: h,
@@ -232,8 +233,8 @@ export function layout(width, height, dpr) {
     backingHeight: backing.height,
     mode: 'wide',
     board: boardZone(boardX, boardY, cell),
-    hud: zone(MARGIN, boardY, rail, cell * ROWS),
-    previews: zone(w - MARGIN - rail, boardY, rail, Math.min(96, cell * ROWS)),
+    hud: zone(boardX - gutter - rail, boardY, rail, cell * ROWS),
+    previews: zone(w - boardX + gutter, boardY, rail, Math.min(108, cell * ROWS)),
     pads: null,
   });
 }
@@ -423,7 +424,7 @@ function paintGhost(ctx, ghost, box) {
   const b = box.board;
   ctx.setLineDash(GHOST_DASH);
   ctx.strokeStyle = PALETTE.ghost;
-  ctx.lineWidth = 1;
+  ctx.lineWidth = b.cell >= 20 ? 2 : 1;
   for (const [x, y] of ghost.cells) {
     ctx.beginPath();
     ctx.rect(b.x + x * b.cell, b.y + y * b.cell, b.cell, b.cell);
@@ -452,45 +453,68 @@ function paintMarks(ctx, marks, box, sweep) {
 function paintPreviews(ctx, previews, box) {
   const p = box.previews;
   if (previews.length === 0 || p.width <= 0 || p.height <= 0) return;
+  const caption = p.height >= 76 ? 24 : 0;
   const gap = 6;
   const cardWidth = Math.floor((p.width - gap) / 2);
   const cell = Math.max(
     1,
-    Math.floor(Math.min((cardWidth - 8) / 3, (p.height - 8) / 3)),
+    Math.floor(Math.min((cardWidth - 8) / 3, (p.height - caption - 8) / 3)),
   );
   previews.forEach((preview, index) => {
     const x = p.x + index * (cardWidth + gap);
     ctx.fillStyle = PALETTE.panel;
     ctx.fillRect(x, p.y, cardWidth, p.height);
+    if (caption) {
+      text(ctx, index ? 'THEN' : 'NEXT', x + 8, p.y + 7, cardWidth - 16, 12, index ? PALETTE.text : PALETTE.gold);
+    }
     const ox = x + Math.floor((cardWidth - preview.width * cell) / 2);
-    const oy = p.y + Math.floor((p.height - preview.height * cell) / 2);
+    const oy = p.y + Math.floor((p.height + caption - preview.height * cell) / 2);
     for (const [cx, cy] of preview.cells) {
       paintTile(ctx, ox + cx * cell, oy + cy * cell, cell, preview.glaze, preview.id);
     }
   });
 }
 
-/** The readouts: score, best, level, seams and the running chain. */
-function paintHud(ctx, hud, data) {
-  if (hud.width <= 0 || hud.height <= 0) return;
-  const rows = [
-    ['SCORE', String(data.score)],
-    ['BEST', String(data.best)],
-    ['LEVEL', String(data.level)],
-    ['SEAMS', String(data.seams)],
-    ['CHAIN', `x${Math.max(1, data.chain)}`],
-  ];
-  // Both the size and the line height follow the room on offer, so a short
-  // column shrinks its type instead of spilling past the pad grid.
-  const lineHeight = Math.floor(hud.height / rows.length);
-  const size = Math.max(8, Math.min(20, Math.floor(hud.width / 7), lineHeight - 4));
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = `${size}px ui-monospace, monospace`;
+function text(ctx, value, x, y, width, size, color = PALETTE.text) {
+  ctx.fillStyle = color;
+  ctx.font = `bold ${size}px ui-monospace, monospace`;
   ctx.textBaseline = 'top';
-  rows.forEach(([label, value], index) => {
-    const y = hud.y + index * lineHeight;
-    if (y + size > hud.y + hud.height) return;
-    ctx.fillText(`${label} ${value}`, hud.x, y);
+  ctx.fillText(String(value), x, y, width);
+}
+
+function paintHud(ctx, hud, data) {
+  const {x, y, width, height} = hud;
+  if (width <= 0 || height < 12) return;
+  const chain = '×' + Math.max(1, data.chain);
+  const gold = PALETTE.gold;
+  const muted = PALETTE.glaze[5];
+  if (height < 240) {
+    // Reserve the bottom row for the three short counters. Keep long scores
+    // on their own rows so an extra digit never moves the pad grid.
+    const line = Math.min(26, Math.floor(height / 3));
+    const size = Math.min(18, line - 2);
+    if (line < 12) {
+      text(ctx, data.score, x, y, width, 11, gold);
+      return;
+    }
+    text(ctx, 'SCORE', x, y + 1, 42, 12, gold);
+    text(ctx, data.score, x + 46, y, width - 46, size, gold);
+    text(ctx, 'BEST', x, y + line, 42, 12, muted);
+    text(ctx, data.best, x + 46, y + line, width - 46, Math.min(size, 14));
+    text(ctx, 'LV ' + data.level, x, y + 2 * line, 38, 11);
+    text(ctx, 'SEAMS ' + data.seams, x + 42, y + 2 * line, 68, 11);
+    text(ctx, chain, x + 114, y + 2 * line, width - 114, 11, gold);
+    return;
+  }
+
+  const step = Math.min(64, Math.floor(height / 5));
+  ctx.fillStyle = PALETTE.frame;
+  ctx.fillRect(x, y + step * 2, width, 1);
+  const values = [data.score, data.best, data.level, data.seams, chain];
+  ['SCORE', 'BEST', 'LEVEL', 'SEAMS', 'CHAIN'].forEach((label, i) => {
+    const top = y + i * step + (i >= 2 ? 6 : 0);
+    text(ctx, label, x, top, width, 13, i ? muted : gold);
+    text(ctx, values[i], x, top + 17, width, i ? 21 : Math.min(32, step - 18), i ? PALETTE.text : gold);
   });
 }
 
@@ -532,7 +556,8 @@ export function draw(ctx, data, box, fraction = 0, reduced = false) {
 
   ctx.fillStyle = PALETTE.socket;
   for (const [x, y] of data.sockets) {
-    ctx.fillRect(b.x + x * b.cell, b.y + y * b.cell, b.cell, b.cell);
+    const gap = b.cell >= 14 ? 1 : 0;
+    ctx.fillRect(b.x + x * b.cell, b.y + y * b.cell, b.cell - gap, b.cell - gap);
   }
 
   for (const chip of data.chips) {
