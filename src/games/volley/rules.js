@@ -4,6 +4,8 @@
  * owns serve authority. No clock, DOM or ambient input.
  */
 
+import { planBlue } from './cpu.js';
+
 /**
  * @typedef {object} VolleyParams
  * @property {string} mode
@@ -339,13 +341,15 @@ function inputFor(inputs, index) {
 }
 
 /**
- * Advances the match one tick from a frozen-friendly copy of the state. Both
- * sides' queued hook taps apply before any movement, each independently in
- * queue order. Both paddles move from the same old frame before the countdown
- * ticks or the ball flies; the launch tick displaces the ball only on the
- * following tick. A flight bends before every displacement and a flight that
- * reaches a contact plane resolves after rail handling and never advances
- * twice on one tick.
+ * Advances the match one tick from a frozen-friendly copy of the state. In
+ * solo the forecast from the pre-step state replaces the entire right input,
+ * taps included, and its target persists on the state for the following held
+ * ticks; local keeps both human inputs and never reads the forecast. Both sides' queued hook taps
+ * apply before any movement, each independently in queue order. Both paddles
+ * move from the same old frame before the countdown ticks or the ball flies;
+ * the launch tick displaces the ball only on the following tick. A flight
+ * bends before every displacement and a flight that reaches a contact plane
+ * resolves after rail handling and never advances twice on one tick.
  * @param {VolleyState} state
  * @param {VolleyInput[]} inputs
  * @returns {VolleyStep}
@@ -356,15 +360,22 @@ export function step(state, inputs) {
   }
   const next = copyState(state);
   const flying = next.phase === 'running';
+  const plan = state.params.mode === 'solo' ? planBlue(state) : null;
+  if (plan) {
+    next.cpuTarget = plan.target;
+  }
   const leftInput = inputFor(inputs, 0);
-  const rightInput = inputFor(inputs, 1);
+  const rightInput = plan
+    ? { axis: 0, target: plan.target, taps: plan.tap === null ? [] : [plan.tap] }
+    : inputFor(inputs, 1);
+  const rightSpeed = plan ? plan.speed : HUMAN_SPEED;
   next.players = [
     applyTaps(next.players[0], leftInput.taps),
     applyTaps(next.players[1], rightInput.taps),
   ];
   next.players = [
     movePlayer(next.players[0], leftInput, HUMAN_SPEED),
-    movePlayer(next.players[1], rightInput, HUMAN_SPEED),
+    movePlayer(next.players[1], rightInput, rightSpeed),
   ];
   const effects = [];
   if (next.phase === 'countdown') {
