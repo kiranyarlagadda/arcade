@@ -23,6 +23,15 @@
 // original piece comes back untouched. Landing walks the piece down one legal
 // row per probe until the next row down fails.
 //
+// A falling tick runs its ordered commands against a copy of the active piece
+// — shifts that try and ignore a blocked move, turns with kicks, and a slam
+// that lands for 2 points a row and ends the tick at once — then lets the
+// fall counter grow: every 3 ticks while the drop key is held, otherwise
+// every period of 50 − 4×(level−1), plus 20 for slow, one row per firing,
+// 1 point only while held. Grounded counts consecutive ticks whose final
+// pose is blocked below, and the 35th one locks the piece. Nothing is ever
+// stamped by a tick; the board is only read.
+//
 // Pieces arrive from a feed: a string of letters over B, E, W, P, F. A fresh
 // well opens BEF, and admitting a piece draws the head; whenever fewer than
 // two letters remain, one fresh bag — BBEEWPF, Fisher-Yates shuffled — is
@@ -171,6 +180,74 @@ export function landing(board, piece) {
     y += 1;
   }
   return { id: piece.id, x: piece.x, y, rotation: piece.rotation };
+}
+
+/**
+ * Ticks between falls at a level: 50 minus 4 for each level past the first,
+ * plus 20 when the pace is slow. Level 1 on kiln is 50; level 1 on slow is 70.
+ * @param {number} level
+ * @param {string} pace
+ * @returns {number}
+ */
+export function period(level, pace) {
+  return 50 - 4 * (level - 1) + (pace === 'slow' ? 20 : 0);
+}
+
+/**
+ * One falling tick. The commands — an ordered list of left, right, turn and
+ * slam, with down meaning the drop key is held this tick — run against a
+ * copy of the active piece: shifts try and ignore a blocked move, turns use
+ * the wall kicks, and slam lands at the current pose for 2 points a row and
+ * ends the tick at once with lock true; down is never a move of its own.
+ * After the commands the fall counter grows by one, and at 3 while held or
+ * at the period otherwise it resets and the piece drops one legal row,
+ * earning 1 point only while held — one descent per tick at most, however
+ * long the counter has run. Grounded then counts consecutive ticks whose
+ * final pose is blocked below, and lock arrives at 35. Nothing is stamped:
+ * the board is only read. Outside the fall phase, or without an active
+ * piece, the tick is a no-op that hands the state back untouched.
+ * @param {object} state the run state
+ * @param {string[]} [actions] ordered commands for this tick
+ * @returns {{ state: object, lock: boolean }}
+ */
+export function fallTick(state, actions = []) {
+  if (state.phase !== 'fall' || state.active === null) return { state, lock: false };
+
+  const board = state.board;
+  const soft = actions.includes('down');
+  let active = { ...state.active };
+  let score = state.score;
+
+  for (const command of actions) {
+    if (command === 'slam') {
+      const landed = landing(board, active);
+      score += 2 * (landed.y - active.y);
+      return { state: { ...state, active: landed, score }, lock: true };
+    }
+    if (command === 'left' || command === 'right') {
+      const shifted = { ...active, x: active.x + (command === 'left' ? -1 : 1) };
+      if (fits(board, shifted)) active = shifted;
+    } else if (command === 'turn') {
+      active = turn(board, active);
+    }
+    // down is the held-key flag read after the loop, never a manual move.
+  }
+
+  let fall = state.fall + 1;
+  if (fall >= (soft ? 3 : period(state.level, state.pace))) {
+    fall = 0;
+    const below = { ...active, y: active.y + 1 };
+    if (fits(board, below)) {
+      active = below;
+      if (soft) score += 1;
+    }
+  }
+
+  // A fresh run seeds grounded false; the counter reads that as zero.
+  const grounded = fits(board, { ...active, y: active.y + 1 })
+    ? 0
+    : Number(state.grounded || 0) + 1;
+  return { state: { ...state, active, fall, grounded, score }, lock: grounded >= 35 };
 }
 
 // The opening feed and the bag appended whenever the feed runs short.

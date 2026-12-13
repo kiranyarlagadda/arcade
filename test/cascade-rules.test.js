@@ -9,6 +9,8 @@ import {
   shuffle,
   spawn,
   initial,
+  period,
+  fallTick,
 } from '../src/games/cascade/rules.js';
 
 // Hand-built boards: a fresh 153-byte well, 0 = empty, anything else = filled.
@@ -201,5 +203,147 @@ describe('cascade feed and admission', () => {
     let count = 0;
     for (let i = 0; i < refused.board.length; i += 1) if (refused.board[i] !== 0) count += 1;
     expect(count).toBe(1); // no stamping: nothing was added to the board
+  });
+});
+
+describe('cascade fall tick', () => {
+  // A run state pinned to a hand-set pose on a clean well: initial() supplies
+  // the run shape, the board is emptied, and every counter is set by hand.
+  const falling = (active, patch = {}) => ({
+    ...initial({ seed: 1 }),
+    board: board(),
+    active,
+    fall: 0,
+    grounded: 0,
+    score: 0,
+    ...patch,
+  });
+
+  it('spaces the fall by level and pace', () => {
+    // 50 minus 4 per level past the first, plus 20 for slow.
+    expect(period(1, 'kiln')).toBe(50);
+    expect(period(1, 'slow')).toBe(70);
+    expect(period(2, 'kiln')).toBe(46);
+    expect(period(5, 'kiln')).toBe(34);
+    expect(period(10, 'kiln')).toBe(14);
+    expect(period(3, 'slow')).toBe(62);
+    expect(period(1, 'fast')).toBe(50); // anything but slow rides kiln
+  });
+
+  it('arbitrates slam gravity and the last grounded tick', () => {
+    // --- slam ends the tick --------------------------------------------------
+    // Left lands the piece first, slam drops it the rest of the way for 2 a
+    // row, and the command after slam never runs.
+    const slamming = falling(piece(1, 3, 0), { fall: 49 });
+    const slammed = fallTick(slamming, ['left', 'down', 'slam', 'right']);
+    expect(slammed.state.active).toEqual(piece(1, 2, 16));
+    expect(slammed.state.score).toBe(32); // 2 x 16 rows
+    expect(slammed.lock).toBe(true);
+    expect(slammed.state.fall).toBe(49); // the tick returns before gravity
+    expect(slammed.state.grounded).toBe(0);
+    expect(slamming.active).toEqual(piece(1, 3, 0)); // the input pose is untouched
+
+    // --- gravity under the period ---------------------------------------------
+    // The same input without slam or right: left moves, down only accelerates,
+    // the counter was at 49 so the third-tick rule drops one row for 1 point.
+    const soft = falling(piece(1, 3, 0), { fall: 49 });
+    const softTicked = fallTick(soft, ['left', 'down']);
+    expect(softTicked.state.active).toEqual(piece(1, 2, 1));
+    expect(softTicked.state.fall).toBe(0);
+    expect(softTicked.state.score).toBe(1);
+    expect(softTicked.lock).toBe(false);
+
+    // No commands at all: period 50 reached at fall 49 + 1, one free row.
+    const plain = falling(piece(1, 3, 0), { fall: 49 });
+    const plainTicked = fallTick(plain, []);
+    expect(plainTicked.state.active).toEqual(piece(1, 3, 1));
+    expect(plainTicked.state.fall).toBe(0);
+    expect(plainTicked.state.score).toBe(0);
+    expect(plainTicked.lock).toBe(false);
+
+    // One tick short of the period, nothing moves.
+    const nearly = falling(piece(1, 3, 0), { fall: 48 });
+    const nearlyTicked = fallTick(nearly, []);
+    expect(nearlyTicked.state.active).toEqual(piece(1, 3, 0));
+    expect(nearlyTicked.state.fall).toBe(49);
+    expect(nearlyTicked.state.score).toBe(0);
+
+    // Held down waits three ticks per row: two hold, the third drops.
+    const held = falling(piece(1, 3, 0));
+    const held1 = fallTick(held, ['down']);
+    expect(held1.state.active).toEqual(piece(1, 3, 0));
+    expect(held1.state.fall).toBe(1);
+    const held2 = fallTick(held1.state, ['down']);
+    expect(held2.state.active).toEqual(piece(1, 3, 0));
+    expect(held2.state.fall).toBe(2);
+    const held3 = fallTick(held2.state, ['down']);
+    expect(held3.state.active).toEqual(piece(1, 3, 1));
+    expect(held3.state.fall).toBe(0);
+    expect(held3.state.score).toBe(1);
+
+    // Commands that do not fit are ignored; a turn turns.
+    const westWall = falling(piece(1, 0, 0));
+    const wallTicked = fallTick(westWall, ['left']);
+    expect(wallTicked.state.active).toEqual(piece(1, 0, 0));
+    expect(wallTicked.state.fall).toBe(1);
+
+    const turning = falling(piece(1, 3, 0));
+    const turned = fallTick(turning, ['turn']);
+    expect(turned.state.active).toEqual(piece(1, 3, 0, 1));
+    expect(turned.state.fall).toBe(1);
+    expect(turned.state.score).toBe(0);
+
+    // --- the last grounded tick ------------------------------------------------
+    // A piece on the floor counts grounded ticks; the 35th one locks.
+    const floorTicked = fallTick(falling(piece(1, 3, 16), { grounded: 34, fall: 49 }), ['right', 'down']);
+    expect(floorTicked.state.active).toEqual(piece(1, 4, 16));
+    expect(floorTicked.state.grounded).toBe(35);
+    expect(floorTicked.state.fall).toBe(0);
+    expect(floorTicked.state.score).toBe(0); // a blocked soft fall earns nothing
+    expect(floorTicked.lock).toBe(true);
+
+    // Starting at 33 stops one short: 34, no lock.
+    const floor33 = fallTick(falling(piece(1, 3, 16), { grounded: 33, fall: 49 }), ['right', 'down']);
+    expect(floor33.state.active).toEqual(piece(1, 4, 16));
+    expect(floor33.state.grounded).toBe(34);
+    expect(floor33.lock).toBe(false);
+
+    // A blocked soft fall earns nothing even when the three-tick counter fires.
+    const blockedSoft = fallTick(falling(piece(1, 3, 16), { grounded: 33, fall: 2 }), ['down']);
+    expect(blockedSoft.state.active).toEqual(piece(1, 3, 16));
+    expect(blockedSoft.state.fall).toBe(0);
+    expect(blockedSoft.state.score).toBe(0);
+    expect(blockedSoft.state.grounded).toBe(34);
+    expect(blockedSoft.lock).toBe(false);
+
+    // --- support is re-read on the final pose ----------------------------------
+    // B at (3,10) held only by (3,11): shifting right is a real escape.
+    const perched = board();
+    fill(perched, 3, 11);
+    const perchedState = falling(piece(1, 3, 10), { board: perched, grounded: 34 });
+    const escaped = fallTick(perchedState, ['right']);
+    expect(escaped.state.active).toEqual(piece(1, 4, 10));
+    expect(escaped.state.grounded).toBe(0);
+    expect(escaped.state.fall).toBe(1);
+    expect(escaped.state.score).toBe(0);
+    expect(escaped.lock).toBe(false);
+
+    // A shift out and back in the same tick ends supported and locks.
+    const back = fallTick(perchedState, ['right', 'left']);
+    expect(back.state.active).toEqual(piece(1, 3, 10));
+    expect(back.state.grounded).toBe(35);
+    expect(back.state.fall).toBe(1);
+    expect(back.lock).toBe(true);
+
+    // --- outside the fall phase --------------------------------------------------
+    const over = { ...falling(piece(1, 3, 0)), phase: 'over', active: null };
+    const idle = fallTick(over, ['slam']);
+    expect(idle.state).toBe(over);
+    expect(idle.lock).toBe(false);
+
+    const noPiece = { ...falling(piece(1, 3, 0)), active: null };
+    const idle2 = fallTick(noPiece, ['left']);
+    expect(idle2.state).toBe(noPiece);
+    expect(idle2.lock).toBe(false);
   });
 });
