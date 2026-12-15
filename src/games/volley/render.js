@@ -416,6 +416,9 @@ export function createView(container) {
   let media = null;
 
   function onMotion(event) {
+    if (disposed) {
+      return;
+    }
     reduced = event.matches === true;
   }
 

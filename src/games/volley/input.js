@@ -61,9 +61,10 @@ const CONTROL_CSS = `
 /**
  * Binds one focusable play surface. The element receives keydown, pointer and
  * blur events; keyup is watched on the window so a release clears its key even
- * after focus moved away. Pointer capture is requested per side on down, the
- * side locks at capture, and up, cancel and lostpointercapture clear that
- * pointer's target by id.
+ * after focus moved away, and a window blur clears the held state and
+ * releases every capture at once. Pointer capture is requested per side on
+ * down, the side locks at capture, and up, cancel and lostpointercapture clear
+ * that pointer's target by id.
  * @param {HTMLElement} element
  * @param {VolleyCourt} court
  * @param {VolleyInputOptions} options
@@ -85,7 +86,7 @@ export function bindInput(element, court, options) {
   const sideById = new Map();
   /** @type {[number | null, number | null]} */
   const idBySide = [null, null];
-  /** @type {HTMLElement[]} */
+  /** @type {Array<{ button: HTMLElement, onClick: (event: Event) => void }>} */
   const buttons = [];
   let disposed = false;
 
@@ -103,12 +104,13 @@ export function bindInput(element, court, options) {
     button.type = 'button';
     button.setAttribute('aria-label', label);
     button.textContent = label;
-    button.addEventListener('click', () => {
+    const onClick = () => {
       if (!disposed) {
         run();
       }
-    });
-    buttons.push(button);
+    };
+    button.addEventListener('click', onClick);
+    buttons.push({ button, onClick });
     panel.append(button);
   }
 
@@ -181,6 +183,14 @@ export function bindInput(element, court, options) {
     held.clear();
   }
 
+  /** A window blur clears the whole held state and releases every capture. */
+  function onWindowBlur() {
+    if (disposed) {
+      return;
+    }
+    clear();
+  }
+
   function releaseCapture(id) {
     try {
       element.releasePointerCapture(id);
@@ -241,6 +251,7 @@ export function bindInput(element, court, options) {
   element.addEventListener('pointercancel', onPointerRelease);
   element.addEventListener('lostpointercapture', onPointerRelease);
   window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onWindowBlur);
 
   function sample() {
     const solo = options.mode() === 'solo';
@@ -291,7 +302,9 @@ export function bindInput(element, court, options) {
     element.removeEventListener('pointercancel', onPointerRelease);
     element.removeEventListener('lostpointercapture', onPointerRelease);
     window.removeEventListener('keyup', onKeyUp);
-    for (const button of buttons) {
+    window.removeEventListener('blur', onWindowBlur);
+    for (const { button, onClick } of buttons) {
+      button.removeEventListener('click', onClick);
       button.remove();
     }
     panel.remove();

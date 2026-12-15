@@ -14,11 +14,21 @@
 // Each tick samples the adapter, commits the stepped state, consumes the
 // effects the rules ordered as sound and announcements, and only then
 // transitions. A transition to a new phase dispatches one bubbling composed
-// game-state carrying the state alone; the first arrival at results spends
-// the single game-result of the match, and redrawing the terminal frame
-// never spends it twice. The shared sound module is a live preference: the
-// sound flag applies the moment it changes and muting never disturbs play,
-// while every other parameter change clears the match back to idle.
+// game-state carrying the state alone — with the phase projected to paused
+// while either pause reason stands; the first arrival at results spends the
+// single game-result of the match, and redrawing the terminal frame never
+// spends it twice. The shared sound module is a live preference: the sound
+// flag applies the moment it changes and muting never disturbs play, while
+// every other parameter change clears the match back to idle.
+//
+// Suspension has one door. The host pause and the manual P pause each raise
+// their own flag, and reconcile is the single function that acts on the
+// union: whenever either stands it cancels the chain, releases the captures,
+// clears the held input, the timestamps and the debt, and stops the sound,
+// while the underlying countdown or running is preserved. Live play returns
+// only once both flags are clear, idle and results never wake, a window
+// blur clears the held state and the debt, and a restart keeps the host
+// block standing.
 //
 // The mount owns one ResizeObserver over the canvas and every listener it
 // adds. dispose is safe twice: it cancels the chain, disconnects the
@@ -115,15 +125,17 @@ export function create({ container, params = {}, element } = {}) {
   const host = element ?? container;
 
   // The mount state: the normalised params, the live match or null while
-  // idle, the last phase reported to the host, the two pause flags, the
-  // once-per-match result guard, and the disposal guard.
+  // idle, the last phase reported to the host, the two block flags, the
+  // once-per-match result guard, the disposal guard, and the chain
+  // generation every queued callback is stamped with.
   let current = normalize(params);
   let state = null;
   let reported = 'idle';
-  let hostPaused = false;
-  let manualPaused = false;
+  let hostBlocked = false;
+  let manualBlocked = false;
   let resultEmitted = false;
   let disposed = false;
+  let generation = 0;
 
   // The owned pieces: the view paints, the adapter samples, the shared sound
   // speaks. The observer and the rAF chain are each single.
@@ -187,7 +199,7 @@ export function create({ container, params = {}, element } = {}) {
     if (state.phase === 'results') {
       return 'results';
     }
-    if (hostPaused || manualPaused) {
+    if (hostBlocked || manualBlocked) {
       return 'paused';
     }
     return state.phase;
@@ -202,9 +214,9 @@ export function create({ container, params = {}, element } = {}) {
     });
   }
 
-  /** Whether the chain may run: a live match, neither pause up, not disposed. */
+  /** Whether the chain may run: a live match, neither block up, not disposed. */
   function loopActive() {
-    return !disposed && state !== null && !hostPaused && !manualPaused
+    return !disposed && state !== null && !hostBlocked && !manualBlocked
       && state.phase !== 'results';
   }
 
@@ -213,7 +225,9 @@ export function create({ container, params = {}, element } = {}) {
     debt = 0;
   }
 
+  /** Stops the chain and invalidates every callback queued under its generation. */
   function cancelLoop() {
+    generation++;
     if (rafId !== null) {
       window.cancelAnimationFrame(rafId);
       rafId = null;
@@ -222,7 +236,8 @@ export function create({ container, params = {}, element } = {}) {
 
   function startLoop() {
     if (rafId === null && loopActive()) {
-      rafId = window.requestAnimationFrame(frame);
+      const stamp = generation;
+      rafId = window.requestAnimationFrame((now) => frame(now, stamp));
     }
   }
 
@@ -245,8 +260,17 @@ export function create({ container, params = {}, element } = {}) {
     draw();
   }
 
-  /** The rAF callback: cap the debt, spend it in whole ticks, chain on. */
-  function frame(now) {
+  /**
+   * The rAF callback: a stale generation or a closed disposal guard returns
+   * without touching the chain bookkeeping, then the debt is capped and
+   * spent in whole ticks and the chain continues.
+   * @param {number} now
+   * @param {number} stamp the generation the callback was queued under
+   */
+  function frame(now, stamp) {
+    if (disposed || stamp !== generation) {
+      return;
+    }
     rafId = null;
     if (!loopActive()) {
       resetClock();
@@ -261,9 +285,7 @@ export function create({ container, params = {}, element } = {}) {
       debt -= TICK_MS;
       tick();
     }
-    if (loopActive()) {
-      rafId = window.requestAnimationFrame(frame);
-    }
+    startLoop();
   }
 
   /** Sounds the ordered effects and stamps the catch glow behind them. */
@@ -303,33 +325,59 @@ export function create({ container, params = {}, element } = {}) {
     });
   }
 
-  /** Reports one phase change to the host and finishes the match at results. */
+  /**
+   * Reports one phase change to the host and finishes the match at results.
+   * While either pause reason stands the reported state projects the phase
+   * to paused, so the host sees the suspension without the match losing its
+   * underlying countdown or running.
+   */
   function transition() {
     const next = currentPhase();
     if (next === reported) {
       return;
     }
     reported = next;
-    emit('game-state', { state });
+    emit('game-state', { state: next === 'paused' ? { ...state, phase: 'paused' } : state });
     if (next === 'results') {
       finish();
     }
   }
 
-  /** Clears the way for a fresh match and chains the clock onto it. */
+  /**
+   * The single door of suspension. Whenever either block flag stands the
+   * chain is cancelled, the captures released, the held input, the
+   * timestamps and the debt cleared, and the sound stopped, while the match
+   * underneath keeps its phase. Live play chains back on only when both
+   * flags are clear; idle and results never wake.
+   */
+  function reconcile() {
+    if (disposed) {
+      return;
+    }
+    if (hostBlocked || manualBlocked) {
+      input.clear();
+      sound.stop();
+      resetClock();
+      cancelLoop();
+    } else if (state !== null && state.phase !== 'results') {
+      resetClock();
+      startLoop();
+    }
+    transition();
+  }
+
+  /** Clears the way for a fresh match; the host block survives the restart. */
   function beginMatch() {
     // Only an existing match can have voices left to silence.
     if (state !== null) sound.stop();
-    hostPaused = false;
-    manualPaused = false;
+    manualBlocked = false;
     state = newMatch(rulesFor(current));
     resultEmitted = false;
     trail = [];
     catchStamp = null;
     input.clear();
     resetClock();
-    transition();
-    startLoop();
+    reconcile();
   }
 
   /** Serves from idle or the results; ignored while a match is live. */
@@ -347,21 +395,13 @@ export function create({ container, params = {}, element } = {}) {
     beginMatch();
   }
 
-  /** Toggles the manual pause the P key and the pause buttons drive. */
+  /** Toggles the manual block the P key and the pause buttons drive. */
   function togglePause() {
     if (disposed) {
       return;
     }
-    manualPaused = !manualPaused;
-    if (manualPaused) {
-      input.clear();
-      sound.stop();
-      resetClock();
-      cancelLoop();
-    } else if (loopActive()) {
-      startLoop();
-    }
-    transition();
+    manualBlocked = !manualBlocked;
+    reconcile();
   }
 
   /** Routes one named action from the adapter or the view's buttons. */
@@ -407,6 +447,7 @@ export function create({ container, params = {}, element } = {}) {
   for (const button of actionButtons) {
     button.addEventListener('click', onAction);
   }
+  window.addEventListener('blur', onBlur);
   syncMenus();
   reflect();
   view.resize();
@@ -421,29 +462,31 @@ export function create({ container, params = {}, element } = {}) {
     }
   }
 
-  /** The host pause: held input, captures and debt clear with the chain. */
+  /** The host pause: raises the host block and lets reconcile hold play. */
   function pause() {
     if (disposed) {
       return;
     }
-    hostPaused = true;
-    input.clear();
-    sound.stop();
-    resetClock();
-    cancelLoop();
-    transition();
+    hostBlocked = true;
+    reconcile();
   }
 
-  /** The host resume: play returns only when neither pause flag is up. */
+  /** The host resume: play returns only when the manual block is clear too. */
   function resume() {
     if (disposed) {
       return;
     }
-    hostPaused = false;
-    if (loopActive()) {
-      startLoop();
+    hostBlocked = false;
+    reconcile();
+  }
+
+  /** A window blur clears the held state and the debt; the flags stand. */
+  function onBlur() {
+    if (disposed) {
+      return;
     }
-    transition();
+    input.clear();
+    resetClock();
   }
 
   /**
@@ -495,6 +538,7 @@ export function create({ container, params = {}, element } = {}) {
     for (const button of actionButtons) {
       button.removeEventListener('click', onAction);
     }
+    window.removeEventListener('blur', onBlur);
     input.dispose();
     sound.dispose();
     view.dispose();
