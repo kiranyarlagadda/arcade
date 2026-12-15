@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { score } from '../src/audio/cues.js';
+import { mountSound } from '../src/audio/sound.js';
 import { bindInput } from '../src/games/volley/input.js';
 import { create, meta } from '../src/games/volley/index.js';
 import { createView } from '../src/games/volley/render.js';
@@ -25,7 +27,16 @@ vi.mock('../src/games/volley/rules.js', async (importOriginal) => {
   return { ...actual, newMatch: vi.fn(actual.newMatch) };
 });
 
+// The shared sound seam is wrapped the same way: the real mount stays the
+// base implementation, and the sound gate swaps in a recording handle for
+// its own mount only.
+vi.mock('../src/audio/sound.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, mountSound: vi.fn(actual.mountSound) };
+});
+
 const newMatchSpy = vi.mocked(newMatch);
+const mountSoundSpy = vi.mocked(mountSound);
 
 const COURT = { width: 600, height: 400 };
 
@@ -583,6 +594,12 @@ describe('volley match controller', () => {
         best: null,
       }]);
 
+      // --- the same win reaches the live region, naming the winner and the
+      // score, and it lands after the point line so the result is what a
+      // reader hears last
+      expect(container.querySelector('.volley-status').getAttribute('aria-live')).toBe('polite');
+      expect(container.querySelector('.volley-status').textContent).toBe('right wins 4 to 5');
+
       // --- redrawing the terminal frame twice still reports one result
       const drawn = drawSpy.mock.calls.length;
       game.resize();
@@ -605,6 +622,222 @@ describe('volley match controller', () => {
       expect(states.map((entry) => entry.state.phase)).toEqual(['countdown', 'running', 'results', 'countdown']);
       expect(results).toHaveLength(1);
     } finally {
+      game.dispose();
+      window.requestAnimationFrame = realRequest;
+      window.cancelAnimationFrame = realCancel;
+    }
+  });
+
+  it('plays ordered volley cues and preserves play across mute', () => {
+    // --- one fake rAF queue stands in for the display
+    const queued = [];
+    let nextId = 1;
+    const realRequest = window.requestAnimationFrame;
+    const realCancel = window.cancelAnimationFrame;
+    window.requestAnimationFrame = (callback) => {
+      const id = nextId++;
+      queued.push({ id, callback });
+      return id;
+    };
+    window.cancelAnimationFrame = (id) => {
+      const index = queued.findIndex((entry) => entry.id === id);
+      if (index >= 0) {
+        queued.splice(index, 1);
+      }
+    };
+
+    // --- the pump mirrors the production accumulator with the same double
+    // arithmetic, so each call is proven to run exactly the ticks it was
+    // asked for: the debt is steered to the middle of a tick window and the
+    // six-tick cap absorbs the overshoot of a full batch.
+    let clock = 0;
+    let last = null;
+    let debt = 0;
+    const pumpTo = (expected) => {
+      clock += Math.max(0, expected * 1000 + 500 - debt) / 60;
+      const entry = queued.shift();
+      expect(entry).toBeDefined();
+      entry.callback(clock);
+      debt = Math.min(6000, debt + Math.max(0, clock - (last ?? clock)) * 60);
+      last = clock;
+      let ticks = 0;
+      while (debt >= 1000) {
+        debt -= 1000;
+        ticks += 1;
+      }
+      expect(ticks).toBe(expected);
+    };
+    const pumpTicks = (total) => {
+      let remaining = total;
+      while (remaining > 0) {
+        const batch = Math.min(6, remaining);
+        pumpTo(batch);
+        remaining -= batch;
+      }
+    };
+
+    const container = document.createElement('div');
+    const element = document.createElement('div');
+    element.tabIndex = 0;
+    document.body.append(container, element);
+
+    /** @type {Array<Record<string, unknown>>} */
+    const states = [];
+    element.addEventListener('game-state', (event) => {
+      states.push(event.detail);
+    });
+
+    // --- the recording stand-in for the shared sound module
+    const log = [];
+    const handle = {
+      unlock: () => log.push('unlock'),
+      play: (name) => log.push(['play', name]),
+      drive: () => {},
+      stop: () => log.push('stop'),
+      setEnabled: (on) => log.push(['setEnabled', on]),
+      dispose: () => log.push('dispose'),
+    };
+    const mountsBefore = mountSoundSpy.mock.calls.length;
+    mountSoundSpy.mockImplementationOnce(() => handle);
+
+    const game = create({ container, params: {}, element });
+    const drawSpy = createView.mock.results.at(-1).value.draw;
+    const soundButton = container.querySelector('[data-action="sound"]');
+    const serveButton = container.querySelector('[data-action="serve"]');
+
+    try {
+      // --- exactly one mount per mount call, started disabled
+      expect(mountSoundSpy.mock.calls.length).toBe(mountsBefore + 1);
+      expect(mountSoundSpy.mock.calls.at(-1)).toEqual([element, 'volley', false]);
+      expect(container.querySelector('canvas').closest('[data-sound]').dataset.sound).toBe('false');
+
+      // --- the enabling click enables and unlocks inside the one gesture
+      soundButton.click();
+      expect(log).toEqual([['setEnabled', true], 'unlock']);
+      expect(soundButton.closest('[data-sound]').dataset.sound).toBe('true');
+
+      // --- the opening script: left holds up for eight ticks, taps the down
+      // hook on 101 and holds up again from 181 to 196
+      serveButton.click();
+      expect(queued).toHaveLength(1);
+      element.dispatchEvent(key('keydown', 'w'));
+      pumpTo(0);
+      pumpTicks(8);
+      element.dispatchEvent(key('keyup', 'w'));
+      pumpTicks(92);
+      element.dispatchEvent(key('keydown', 'd'));
+      pumpTicks(1);
+      element.dispatchEvent(key('keyup', 'd'));
+      pumpTicks(79);
+      element.dispatchEvent(key('keydown', 'w'));
+      pumpTicks(16);
+      element.dispatchEvent(key('keyup', 'w'));
+      pumpTicks(64);
+
+      // --- the ordered cues of the opening through tick 260. Only the play
+      // cues are compared: the enable the gesture above recorded is an array
+      // entry too, and it must not take part in the cue order.
+      expect(log.filter((entry) => entry[0] === 'play')).toEqual([
+        ['play', 'left'],
+        ['play', 'bank'],
+        ['play', 'right'],
+        ['play', 'left'],
+        ['play', 'spend'],
+      ]);
+      expect(states.map((entry) => entry.state.phase)).toEqual(['countdown', 'running']);
+
+      // --- the real bank cue projects to the gate's note table
+      expect(score('volley', 'bank').map((note) => [note.hz, note.delay, note.ms]))
+        .toEqual([[660, 0, 99], [880, 62, 99]]);
+
+      // --- mute through the button, then echo the merged parameters back:
+      // one disable, no repeated work, and the rally still at three
+      const afterOpening = log.length;
+      soundButton.click();
+      expect(log.slice(afterOpening)).toEqual([['setEnabled', false]]);
+      expect(log.filter((entry) => entry[0] === 'setEnabled' && entry[1] === false)).toHaveLength(1);
+      game.setParams({ mode: 'solo', level: 'normal', target: 7, sound: false });
+      expect(log).toHaveLength(afterOpening + 1);
+      expect(log.filter((entry) => entry[0] === 'setEnabled')).toHaveLength(2);
+      expect(soundButton.closest('[data-sound]').dataset.sound).toBe('false');
+      expect(states.map((entry) => entry.state.phase)).toEqual(['countdown', 'running']);
+      expect([drawSpy.mock.calls.at(-1)[0].phase, drawSpy.mock.calls.at(-1)[0].rally])
+        .toEqual(['running', 3]);
+
+      // --- pausing and restarting both stop the voices
+      game.pause();
+      game.resume();
+      game.restart();
+      expect(log.filter((entry) => entry === 'stop')).toHaveLength(2);
+      expect(log.at(-1)).toBe('stop');
+
+      // --- a non-sound parameter change stops the voices on the way back
+      // to idle: the reset branch of setParams silences the court too
+      const beforeReset = log.length;
+      game.setParams({ target: 5 });
+      expect(log.slice(beforeReset)).toEqual([['setEnabled', false], 'stop']);
+      expect(states.at(-1)).toEqual({ state: null });
+      game.dispose();
+
+      // --- a separate unassisted opening loses the point and nothing else
+      last = null;
+      debt = 0;
+      mountSoundSpy.mockImplementationOnce(() => handle);
+      const quietContainer = document.createElement('div');
+      const quietElement = document.createElement('div');
+      quietElement.tabIndex = 0;
+      document.body.append(quietContainer, quietElement);
+      const quietGame = create({ container: quietContainer, params: {}, element: quietElement });
+      const quietDraw = createView.mock.results.at(-1).value.draw;
+      log.length = 0;
+      quietContainer.querySelector('[data-action="serve"]').click();
+      pumpTo(0);
+      pumpTicks(100);
+      expect(log).toEqual([['play', 'point']]);
+      expect(quietDraw.mock.calls.at(-1)[0].scores).toEqual([0, 1]);
+      const quietStatus = quietContainer.querySelector('.volley-status');
+      expect(quietStatus.getAttribute('aria-live')).toBe('polite');
+      expect(quietStatus.textContent).toBe('Point — 0 to 1');
+      quietGame.dispose();
+
+      // --- a blocked AudioContext leaves every control functional
+      last = null;
+      debt = 0;
+      const realAudioContext = window.AudioContext;
+      window.AudioContext = class BlockedAudioContext {
+        constructor() {
+          throw new Error('blocked');
+        }
+      };
+      try {
+        const blockedContainer = document.createElement('div');
+        const blockedElement = document.createElement('div');
+        blockedElement.tabIndex = 0;
+        document.body.append(blockedContainer, blockedElement);
+        const blockedGame = create({ container: blockedContainer, params: {}, element: blockedElement });
+        const blockedDraw = createView.mock.results.at(-1).value.draw;
+        const blockedSoundButton = blockedContainer.querySelector('[data-action="sound"]');
+        blockedSoundButton.click();
+        expect(blockedSoundButton.closest('[data-sound]').dataset.sound).toBe('true');
+        blockedContainer.querySelector('[data-action="serve"]').click();
+        pumpTo(0);
+        pumpTicks(5);
+        expect(blockedDraw.mock.calls.at(-1)[0].countdown).toBe(55);
+        blockedContainer.querySelector('[data-action="pause"]').click();
+        expect(blockedDraw.mock.calls.at(-1)[0].countdown).toBe(55);
+        blockedContainer.querySelector('[data-action="pause"]').click();
+        blockedSoundButton.click();
+        expect(blockedSoundButton.closest('[data-sound]').dataset.sound).toBe('false');
+        blockedGame.dispose();
+      } finally {
+        if (realAudioContext === undefined) {
+          delete window.AudioContext;
+        } else {
+          window.AudioContext = realAudioContext;
+        }
+      }
+    } finally {
+      mountSoundSpy.mockRestore();
       game.dispose();
       window.requestAnimationFrame = realRequest;
       window.cancelAnimationFrame = realCancel;

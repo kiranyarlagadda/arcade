@@ -318,6 +318,8 @@ export function create({ container, params = {}, element } = {}) {
 
   /** Clears the way for a fresh match and chains the clock onto it. */
   function beginMatch() {
+    // Only an existing match can have voices left to silence.
+    if (state !== null) sound.stop();
     hostPaused = false;
     manualPaused = false;
     state = newMatch(rulesFor(current));
@@ -353,6 +355,7 @@ export function create({ container, params = {}, element } = {}) {
     manualPaused = !manualPaused;
     if (manualPaused) {
       input.clear();
+      sound.stop();
       resetClock();
       cancelLoop();
     } else if (loopActive()) {
@@ -372,6 +375,12 @@ export function create({ container, params = {}, element } = {}) {
       togglePause();
     } else if (name === 'sound') {
       setParams({ sound: !current.sound });
+      if (current.sound) {
+        // The button lives in the container, outside the sound host, so the
+        // capture unlock listeners never see this gesture: enable and unlock
+        // in the same synchronous click.
+        sound.unlock();
+      }
     }
   }
 
@@ -419,6 +428,7 @@ export function create({ container, params = {}, element } = {}) {
     }
     hostPaused = true;
     input.clear();
+    sound.stop();
     resetClock();
     cancelLoop();
     transition();
@@ -462,6 +472,7 @@ export function create({ container, params = {}, element } = {}) {
       catchStamp = null;
       resultEmitted = false;
       input.clear();
+      sound.stop();
       resetClock();
       cancelLoop();
       transition();
