@@ -20,4 +20,5 @@ export const GAME_INFO = {
   draughts: { title: 'Draughts', tag: 'strategy', blurb: 'Checkers on the same engine as chess.' },
   blueprint: { title: 'Blueprint', tag: 'shooter', blurb: 'A first-person wave shooter, drawn as one.' },
   cascade: {title:'Cascade',tag:'puzzle',blurb:'I bridge gaps with glazed shards and crack the seams to set off chain reactions.'},
+  volley: { title: 'Volley', tag: 'reflex', blurb: 'I catch the ball dead centre to bank a curve, then bend my next shot past a friend or the CPU.' },
 };

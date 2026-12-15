@@ -6,6 +6,7 @@ import { bindInput } from '../src/games/volley/input.js';
 import { create, meta } from '../src/games/volley/index.js';
 import { createView } from '../src/games/volley/render.js';
 import { newMatch } from '../src/games/volley/rules.js';
+import { GAME_INFO, GAME_NAMES, GAMES } from '../src/index.js';
 
 // The controller is imported directly and its two seams are wrapped, never
 // replaced: the view keeps painting through a draw spy that records the
@@ -842,5 +843,78 @@ describe('volley match controller', () => {
       window.requestAnimationFrame = realRequest;
       window.cancelAnimationFrame = realCancel;
     }
+  });
+});
+
+describe('volley host entry', () => {
+  it('loads volley once and respects typed host attributes', async () => {
+    // One macrotask turn flushes the host's MutationObserver records, so a
+    // retyped attribute has reached the game before the next assertion.
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    const element = document.createElement('arcade-game');
+    element.setAttribute('name', 'volley');
+    element.setAttribute('mode', 'local');
+    element.setAttribute('target', '5');
+    element.setAttribute('sound', 'false');
+
+    /** @type {Array<CustomEvent>} */
+    const ready = [];
+    /** @type {Array<Record<string, unknown>>} */
+    const states = [];
+    // The ready listener is attached before the append, so the first game-ready
+    // can never slip past it.
+    const readySeen = new Promise((resolve) => {
+      element.addEventListener('game-ready', (event) => {
+        ready.push(event);
+        resolve(event);
+      });
+    });
+    element.addEventListener('game-state', (event) => {
+      states.push(event.detail);
+    });
+
+    document.body.append(element);
+    await readySeen;
+    await flush();
+
+    // --- the registry carries volley exactly once and the host loaded it once
+    expect(ready).toHaveLength(1);
+    expect(ready[0].detail.name).toBe('volley');
+    expect(GAME_NAMES.filter((name) => name === 'volley')).toEqual(['volley']);
+
+    // --- the published sentence is the picker record's own, and the lazy
+    // loader exports exactly the two contract keys
+    expect(ready[0].detail.meta.blurb).toBe(GAME_INFO.volley.blurb);
+    const loader = await GAMES.volley();
+    expect(Object.keys(loader).sort()).toEqual(['create', 'meta']);
+
+    const root = element.querySelector('.volley-view');
+
+    // --- serving opens the countdown; retyping the target to 11 clears the
+    // match back to idle, and the menu reflects the numeric target while the
+    // sound flag stays disabled
+    element.querySelector('[data-action="serve"]').click();
+    element.setAttribute('target', '11');
+    await flush();
+
+    expect(states).toHaveLength(2);
+    expect(states[0].state.phase).toBe('countdown');
+    expect(states[1]).toEqual({ state: null });
+    expect(root.dataset.target).toBe('11');
+    expect(root.dataset.sound).toBe('false');
+
+    // --- an out-of-range target falls back to the schema default of 7
+    element.setAttribute('target', '8');
+    await flush();
+    expect(root.dataset.target).toBe('7');
+    expect(states).toHaveLength(2);
+
+    // --- removal mid-countdown disposes the mount: no owned canvas remains
+    element.querySelector('[data-action="serve"]').click();
+    expect(states).toHaveLength(3);
+    expect(states[2].state.phase).toBe('countdown');
+    element.remove();
+    expect(element.querySelectorAll('canvas')).toHaveLength(0);
   });
 });
