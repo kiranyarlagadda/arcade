@@ -97,3 +97,48 @@ export function initial(mode) {
     outcome: null,
   };
 }
+
+/**
+ * The oldest unlaunched ticket is eligible once its release falls within
+ * the tick being planned. Dispatch never searches by destination.
+ *
+ * @param {State} state
+ * @param {number} tick - the pre-step tick.
+ * @returns {boolean}
+ */
+function eligible(state, tick) {
+  const head = schedule(state.mode).tickets[state.launched];
+  return head !== undefined && head.release <= tick + 1;
+}
+
+/**
+ * One input against a yard. Point presses toggle the matching bit of
+ * outMask even while a train occupies that point. Dispatch toggles the
+ * single pending request for the oldest unlaunched ticket, but only when
+ * that ticket releases by the next tick. Unknown actions and terminal
+ * states return the same state. Nothing else is touched: no train moves,
+ * no ticket is consumed, and time never advances.
+ *
+ * @param {State} state
+ * @param {string} action - 'dispatch', 'A', 'B', or 'C'.
+ * @returns {State}
+ */
+export function command(state, action) {
+  if (state.outcome !== null) {
+    return state;
+  }
+  if (action === 'dispatch') {
+    return eligible(state, state.tick) ? { ...state, pending: !state.pending } : state;
+  }
+  let bit = 0;
+  if (action === 'A') {
+    bit = 1;
+  } else if (action === 'B') {
+    bit = 2;
+  } else if (action === 'C') {
+    bit = 4;
+  } else {
+    return state;
+  }
+  return { ...state, outMask: state.outMask ^ bit };
+}
