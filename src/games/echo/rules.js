@@ -1,7 +1,8 @@
 /**
  * Echo Orchard pure rules: the fixed call rows, tempo constants, the
- * round-phase partition, the calibration estimator and attempt
- * ownership. No clocks, DOM, storage or randomness live here.
+ * round-phase partition, the calibration estimator, attempt ownership
+ * and harvest arithmetic. No clocks, DOM, storage or randomness live
+ * here.
  *
  * @module games/echo/rules
  */
@@ -130,4 +131,76 @@ export function judge(row, attempts, P, perfect, good, offset) {
     slots[i] = [key, e, grade];
   }
   return { slots, extras };
+}
+
+/**
+ * Harvest arithmetic over one closed round; the review-time caller is
+ * the only one that finalizes an answer set here. Every claimed
+ * pocket contributes its grade exactly once — perfect, good or wrong —
+ * and every null pocket over a non-rest character becomes a missed
+ * note. A round is clean only when perfect plus good equals the row's
+ * note count and extras is zero; gold additionally demands zero good
+ * rounds. The penalty-adjusted earnings floor at zero before the
+ * clean bonus is added, so a negative balance never survives the
+ * round.
+ *
+ * @param {string} row Eight-character call row; '.' marks a rest.
+ * @param {{slots: Array<readonly [string, number, string] | null>,
+ *   extras: number}} judgment The judge result for this round.
+ * @returns {{perfect:number,good:number,wrong:number,missed:number,
+ *   extras:number,clean:boolean,gold:boolean,score:number}} The
+ *   round summary with boolean flags.
+ */
+export function summarize(row, judgment) {
+  let perfect = 0;
+  let good = 0;
+  let wrong = 0;
+  let missed = 0;
+  for (let i = 0; i < 8; i += 1) {
+    const slot = judgment.slots[i];
+    if (slot === null) {
+      if (row[i] !== '.') missed += 1;
+    } else if (slot[2] === 'perfect') {
+      perfect += 1;
+    } else if (slot[2] === 'good') {
+      good += 1;
+    } else {
+      wrong += 1;
+    }
+  }
+  const extras = judgment.extras;
+  const notes = row.replace(/\./g, '').length;
+  const clean = perfect + good === notes && extras === 0;
+  const gold = clean && good === 0;
+  const score =
+    Math.max(0, 100 * perfect + 60 * good - 25 * extras) + (clean ? 100 : 0);
+  return { perfect, good, wrong, missed, extras, clean, gold, score };
+}
+
+/**
+ * Run totals over one summary per round, in any order. The numeric
+ * fields are summed across records; because every round's score is
+ * already floored at zero, the summed balance never goes negative.
+ * The boolean flags are replaced by apples, the count of clean
+ * records, and crown, won at eight apples.
+ *
+ * @param {readonly {perfect:number,good:number,wrong:number,missed:number,
+ *   extras:number,clean:boolean,gold:boolean,score:number}} records One
+ *   summarize result per round.
+ * @returns {{perfect:number,good:number,wrong:number,missed:number,
+ *   extras:number,score:number,apples:number,crown:boolean}}
+ */
+export function totals(records) {
+  const sum = { perfect: 0, good: 0, wrong: 0, missed: 0, extras: 0, score: 0 };
+  let apples = 0;
+  for (const r of records) {
+    sum.perfect += r.perfect;
+    sum.good += r.good;
+    sum.wrong += r.wrong;
+    sum.missed += r.missed;
+    sum.extras += r.extras;
+    sum.score += r.score;
+    if (r.clean) apples += 1;
+  }
+  return { ...sum, apples, crown: apples >= 8 };
 }

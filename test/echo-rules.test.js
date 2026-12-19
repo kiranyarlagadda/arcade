@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ROWS, TEMPOS, calibrate, judge, phaseAt } from '../src/games/echo/rules.js';
+import { ROWS, TEMPOS, calibrate, judge, phaseAt, summarize, totals } from '../src/games/echo/rules.js';
 
 describe('echo rules', () => {
   it('ECHO-01 partitions both orchards without drift', () => {
@@ -140,5 +140,104 @@ describe('echo rules', () => {
       slots: [['A', -140, 'good'], null, null, null, null, null, null, null],
       extras: 0,
     });
+  });
+
+  it('ECHO-04 floors rest penalties before adding the next apple', () => {
+    // Fresh first row for every sequence; the helper adds the 12P
+    // answer lead to each relative time — 7200 in grove, 5040 in
+    // dusk — then judges at offset 0 and summarizes the closed round.
+    const harvest = (tempo, answers) => {
+      const row = ROWS[0];
+      const { P, perfect, good } = TEMPOS[tempo];
+      const attempts = answers.map(([key, x]) => [key, 12 * P + x]);
+      return summarize(row, judge(row, attempts, P, perfect, good, 0));
+    };
+
+    // A−55, S1255 and A2400 land dead-center: three perfects, clean
+    // and gold, 300 + 100 bonus = 400.
+    const first = harvest('grove', [['A', -55], ['S', 1255], ['A', 2400]]);
+    expect(first).toEqual({
+      perfect: 3, good: 0, wrong: 0, missed: 0, extras: 0,
+      clean: true, gold: true, score: 400,
+    });
+
+    // The same three notes at the good boundary: three goods, clean
+    // but not gold, 180 + 100 = 280.
+    const second = harvest('grove', [['A', -140], ['S', 1340], ['A', 2344]]);
+    expect(second).toEqual({
+      perfect: 0, good: 3, wrong: 0, missed: 0, extras: 0,
+      clean: true, gold: false, score: 280,
+    });
+
+    // A−141 falls past the −good gate and vanishes without counting;
+    // S1059 and A2541 each drift 141 ms past good into extras,
+    // leaving all three notes untouched. −50 floors to 0.
+    const third = harvest('grove', [['A', -141], ['S', 1059], ['A', 2541]]);
+    expect(third).toEqual({
+      perfect: 0, good: 0, wrong: 0, missed: 3, extras: 2,
+      clean: false, gold: false, score: 0,
+    });
+
+    // D0 claims pocket 0 wrong before the matching A0 can, so A0 is
+    // an occupied extra: 200 − 25 = 175 with one wrong, one extra.
+    const fourth = harvest('grove', [['D', 0], ['A', 0], ['S', 1200], ['A', 2400]]);
+    expect(fourth).toEqual({
+      perfect: 2, good: 0, wrong: 1, missed: 0, extras: 1,
+      clean: false, gold: false, score: 175,
+    });
+
+    // S600 rests and F4659 maps to pocket 8: two extras. F4660 sits
+    // exactly on 8P − good and is excluded by the gate. 300 − 50 = 250,
+    // no clean apple despite three perfects.
+    const fifth = harvest('grove', [
+      ['A', 0], ['S', 600], ['S', 1200], ['A', 2400], ['F', 4659], ['F', 4660],
+    ]);
+    expect(fifth).toEqual({
+      perfect: 3, good: 0, wrong: 0, missed: 0, extras: 2,
+      clean: false, gold: false, score: 250,
+    });
+
+    // Dusk lead is 5040: A40 is perfect (|40| ≤ 40), S941 drifts 101
+    // ms past the dusk good radius into an extra, A1580 lands −100
+    // for good; pocket 2 stays missed. 100 + 60 − 25 = 135.
+    const dusk = harvest('dusk', [['A', 40], ['S', 941], ['A', 1580]]);
+    expect(dusk).toEqual({
+      perfect: 1, good: 1, wrong: 0, missed: 1, extras: 1,
+      clean: false, gold: false, score: 135,
+    });
+
+    // A0 is perfect; F600 through F604 all fall on the pocket-1 rest
+    // for five extras. 100 − 125 floors to 0 with pockets 2 and 4 missed.
+    const seventh = harvest('grove', [
+      ['A', 0], ['F', 600], ['F', 601], ['F', 602], ['F', 603], ['F', 604],
+    ]);
+    expect(seventh).toEqual({
+      perfect: 1, good: 0, wrong: 0, missed: 2, extras: 5,
+      clean: false, gold: false, score: 0,
+    });
+
+    // Last record then first: 0 + 400, one clean apple, no crown.
+    const pair = totals([seventh, first]);
+    expect(pair).toEqual({
+      perfect: 4, good: 0, wrong: 0, missed: 2, extras: 5,
+      score: 400, apples: 1, crown: false,
+    });
+    expect(pair.score).toBe(400);
+    expect(pair.apples).toBe(1);
+    expect(pair.crown).toBe(false);
+
+    // Eight silent rows miss every note: 3 + 4 + 4 + 5 + 5 + 6 + 6 + 7
+    // = 40 misses, score 0, no apples, no crown.
+    const silent = ROWS.map((row) => {
+      const { P, perfect, good } = TEMPOS.grove;
+      return summarize(row, judge(row, [], P, perfect, good, 0));
+    });
+    const across = totals(silent);
+    expect(across).toEqual({
+      perfect: 0, good: 0, wrong: 0, missed: 40, extras: 0,
+      score: 0, apples: 0, crown: false,
+    });
+    expect(across.missed).toBe(40);
+    expect(across.score).toBe(0);
   });
 });
