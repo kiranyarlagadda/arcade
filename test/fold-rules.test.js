@@ -279,3 +279,239 @@ it('FOLD-05 locks paid tickets and prices only surviving folds', () => {
   expect(moves(twice)).toBe(1);
   expect(score(twice)).toBe(1000);
 });
+
+// The cartridge's printed chart rows, copied as test-private literal
+// fixtures: each crossing's launch, dock, creases, offices, reefs and par
+// plus its last two columns, the fold trace and the position trace. The
+// position trace of every crossing starts at its launch cell.
+const TRACES = [
+  {
+    id: 1,
+    launch: 'A3',
+    dock: 'F3',
+    creases: ['V3'],
+    offices: [],
+    reefs: [],
+    par: 1,
+    fold: ['V3'],
+    positions: ['A3', 'F3'],
+  },
+  {
+    id: 2,
+    launch: 'B2',
+    dock: 'E5',
+    creases: ['V3', 'H3'],
+    offices: ['E2'],
+    reefs: [],
+    par: 2,
+    fold: ['V3', 'H3'],
+    positions: ['B2', 'E2', 'E5'],
+  },
+  {
+    id: 3,
+    launch: 'A1',
+    dock: 'D6',
+    creases: ['V2', 'V3', 'H3'],
+    offices: ['F1'],
+    reefs: ['D1'],
+    par: 4,
+    fold: ['V3', 'V3', 'H3', 'V2'],
+    positions: ['A1', 'F1', 'A1', 'A6', 'D6'],
+  },
+  {
+    id: 4,
+    launch: 'F5',
+    dock: 'A2',
+    creases: ['V2', 'V3', 'V4', 'H2', 'H3'],
+    offices: ['C5', 'B2'],
+    reefs: ['A5', 'F2'],
+    par: 6,
+    fold: ['V4', 'V2', 'H3', 'V2', 'V3', 'V2'],
+    positions: ['F5', 'C5', 'B5', 'B2', 'C2', 'D2', 'A2'],
+  },
+  {
+    id: 5,
+    launch: 'B6',
+    dock: 'E1',
+    creases: ['V2', 'V3', 'V4', 'H2', 'H3', 'H4'],
+    offices: ['C6', 'F3'],
+    reefs: ['E6', 'C1', 'F4'],
+    par: 8,
+    fold: ['V2', 'V4', 'H4', 'V3', 'V2', 'V4', 'H3', 'H2'],
+    positions: ['B6', 'C6', 'F6', 'F3', 'A3', 'D3', 'E3', 'E4', 'E1'],
+  },
+  {
+    id: 6,
+    launch: 'A4',
+    dock: 'F1',
+    creases: ['V1', 'V3', 'V4', 'H2', 'H3', 'H4'],
+    offices: ['B1', 'E6'],
+    reefs: ['F4', 'E1', 'B6'],
+    par: 10,
+    fold: ['V1', 'H2', 'H2', 'V3', 'H3', 'H4', 'V4', 'V3', 'V4', 'H3'],
+    positions: ['A4', 'B4', 'B1', 'B4', 'E4', 'E3', 'E6', 'D6', 'C6', 'F6', 'F1'],
+  },
+  {
+    id: 7,
+    launch: 'D2',
+    dock: 'A5',
+    creases: ['V2', 'V3', 'V5', 'H1', 'H3', 'H4'],
+    offices: ['A2', 'F5', 'C4'],
+    reefs: ['D5', 'F2', 'C5'],
+    par: 10,
+    fold: ['V2', 'H3', 'V3', 'V3', 'H4', 'V2', 'V3', 'V3', 'V2', 'H4'],
+    positions: ['D2', 'A2', 'A5', 'F5', 'A5', 'A4', 'D4', 'C4', 'D4', 'A4', 'A5'],
+  },
+  {
+    id: 8,
+    launch: 'A1',
+    dock: 'F6',
+    creases: ['V1', 'V2', 'V3', 'V4', 'H2', 'H3', 'H5'],
+    offices: ['D1', 'C6', 'F3'],
+    reefs: ['A6', 'D6', 'C1', 'F1'],
+    par: 12,
+    fold: ['V2', 'V2', 'V1', 'H3', 'V2', 'V4', 'H5', 'H3', 'H2', 'H2', 'H3', 'H5'],
+    positions: ['A1', 'D1', 'A1', 'B1', 'B6', 'C6', 'F6', 'F5', 'F2', 'F3', 'F2', 'F5', 'F6'],
+  },
+];
+
+// The eight authored minimum fares, in printed order.
+const FARES = [1, 2, 4, 6, 8, 10, 10, 12];
+
+/**
+ * One printed chart row as a test-private literal fixture.
+ * @typedef {Object} ChartFixture
+ * @property {string} launch
+ * @property {string} dock
+ * @property {string[]} creases
+ * @property {string[]} offices
+ * @property {string[]} reefs
+ * @property {number} par
+ * @property {string[]} fold
+ * @property {string[]} positions
+ */
+
+/**
+ * Parse one printed chart label such as "F5" into a one-based integer
+ * cell. Test-private: the fixtures carry printed labels, never production
+ * geometry.
+ * @param {string} label
+ * @returns {[number, number]}
+ */
+function cell(label) {
+  return [label.charCodeAt(0) - 64, label.charCodeAt(1) - 48];
+}
+
+/**
+ * Test-private breadth-first oracle: the shortest number of folds from the
+ * launch cell to the dock with every office punched. It never calls
+ * production geometry, preview, step or won and never reads the production
+ * chart book; it searches only the fixture's printed data and reimplements
+ * the crossing search itself.
+ * @param {ChartFixture} stage
+ * @returns {number} the first fully punched dock depth, or Infinity
+ */
+function shortest(stage) {
+  const launch = cell(stage.launch);
+  const dock = cell(stage.dock);
+  const offices = stage.offices.map(cell);
+  const reefs = stage.reefs.map(cell);
+  const queue = [[launch[0], launch[1], 0, 0]];
+  const seen = new Set([`${launch[0]},${launch[1]},0`]);
+  for (let head = 0; head < queue.length; head += 1) {
+    const [x, y, punches, depth] = queue[head];
+    if (x === dock[0] && y === dock[1] && punches === offices.length) {
+      return depth;
+    }
+    for (const crease of stage.creases) {
+      const seam = Number(crease[1]);
+      const axis = crease[0] === 'V' ? 0 : 1;
+      for (let k = 0; seam - k >= 1 && seam + 1 + k <= 6; k += 1) {
+        const low = seam - k;
+        const high = seam + 1 + k;
+        const coordinate = axis === 0 ? x : y;
+        if (coordinate !== low && coordinate !== high) {
+          continue;
+        }
+        const target = [x, y];
+        target[axis] = coordinate === low ? high : low;
+        let blocked = false;
+        for (const reef of reefs) {
+          if (reef[0] === target[0] && reef[1] === target[1]) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) {
+          continue;
+        }
+        let stamped = punches;
+        if (
+          stamped < offices.length &&
+          offices[stamped][0] === target[0] &&
+          offices[stamped][1] === target[1]
+        ) {
+          stamped += 1;
+        }
+        const key = `${target[0]},${target[1]},${stamped}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          queue.push([target[0], target[1], stamped, depth + 1]);
+        }
+      }
+    }
+  }
+  return Infinity;
+}
+
+/**
+ * Replay one printed fold trace through the production step and hand back
+ * the committed run.
+ * @param {number} id
+ * @param {string[]} trace
+ * @returns {import('../src/games/fold/rules.js').Run}
+ */
+function replay(id, trace) {
+  let run = start(id);
+  for (const crease of trace) {
+    run = step(run, crease);
+  }
+  return run;
+}
+
+it('FOLD-06 proves eight minimum fares and every printed landing', () => {
+  // The oracle depths match the authored minimum fares and the authored
+  // pars, and every printed fold trace replays through the production step
+  // onto its printed landing with no early win and a perfect price.
+  for (let index = 0; index < TRACES.length; index += 1) {
+    const fixture = TRACES[index];
+    expect(shortest(fixture)).toBe(FARES[index]);
+    expect(shortest(fixture)).toBe(fixture.par);
+
+    const run = replay(fixture.id, fixture.fold);
+    expect(moves(run)).toBe(fixture.fold.length);
+    // Every printed landing, launch first: A is 65 and 1 is 49.
+    expect(run.frames.map((frame) => frame.cell)).toEqual(
+      fixture.positions.map((label) => [label.charCodeAt(0) - 64, label.charCodeAt(1) - 48]),
+    );
+    // No early win: only the final printed landing locks the ticket.
+    for (let move = 0; move < fixture.fold.length; move += 1) {
+      expect(won({ id: fixture.id, frames: run.frames.slice(0, move + 1) })).toBe(false);
+    }
+    expect(won(run)).toBe(true);
+    expect(score(run)).toBe(1000);
+  }
+
+  // False Port visits the locked dock A5 at moves 2, 4 and 10 carrying one,
+  // two and three punches respectively.
+  const falsePort = replay(7, TRACES[6].fold);
+  expect(falsePort.frames[2]).toEqual({ cell: [1, 5], punches: 1, via: 'H3' });
+  expect(falsePort.frames[4]).toEqual({ cell: [1, 5], punches: 2, via: 'V3' });
+  expect(falsePort.frames[10]).toEqual({ cell: [1, 5], punches: 3, via: 'H4' });
+
+  // Last Collection visits the dock F6 at moves 6 and 12 carrying two and
+  // then three punches.
+  const lastCollection = replay(8, TRACES[7].fold);
+  expect(lastCollection.frames[6]).toEqual({ cell: [6, 6], punches: 2, via: 'V4' });
+  expect(lastCollection.frames[12]).toEqual({ cell: [6, 6], punches: 3, via: 'H5' });
+});
