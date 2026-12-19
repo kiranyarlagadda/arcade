@@ -28,6 +28,15 @@ const STYLE = `
   display: block;
   touch-action: manipulation;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .apogee-canvas.apogee-finished {
+    animation: apogee-unroll 240ms ease-out;
+  }
+}
+@keyframes apogee-unroll {
+  from { clip-path: inset(0 0 var(--apogee-band) 0); }
+  to { clip-path: inset(0); }
+}
 .apogee-receipt {
   position: absolute;
   width: 1px;
@@ -81,6 +90,7 @@ export function create({ container, params, element }) {
   const receipt = document.createElement('p');
   receipt.className = 'apogee-receipt';
   receipt.setAttribute('aria-live', 'polite');
+  receipt.setAttribute('aria-atomic', 'true');
 
   host.append(style, canvas, receipt);
   host.classList.add('apogee-host');
@@ -201,11 +211,15 @@ export function create({ container, params, element }) {
     }
   };
 
-  // A settlement writes its line to the live region; the same diff clears
-  // it when a retry rewinds to a fresh shift.
+  // Replace the text node on each settlement, even consecutive equal stamps.
   const onStep = (previous, current) => {
-    if (current.receipt !== previous.receipt) {
-      receipt.textContent = current.receipt;
+    if (current.leg > previous.leg || current.misses > previous.misses) {
+      receipt.replaceChildren(document.createTextNode(current.receipt));
+    } else if (previous.phase === 'results') {
+      receipt.replaceChildren();
+    }
+    if (previous.phase !== current.phase) {
+      canvas.classList.toggle('apogee-finished', current.phase === 'results');
     }
     cue(previous, current);
     transition(previous, current);
@@ -236,6 +250,8 @@ export function create({ container, params, element }) {
     layoutBox = box;
     canvas.style.width = `${box.w}px`;
     canvas.style.height = `${box.h}px`;
+    // Reveal the terminal receipt without keeping the simulation awake.
+    canvas.style.setProperty('--apogee-band', `${box.offsetY + 48 * box.scale}px`);
     canvas.width = box.backing.width;
     canvas.height = box.backing.height;
     paint();
@@ -322,6 +338,7 @@ export function create({ container, params, element }) {
     resultSent = false;
     sound.stop();
     clock.restart();
+    canvas.classList.remove('apogee-finished');
     receipt.textContent = '';
     publishState('idle');
     paint();

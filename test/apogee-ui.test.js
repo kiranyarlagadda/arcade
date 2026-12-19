@@ -31,6 +31,7 @@ const recordingCtx = () => {
     beginPath() {},
     moveTo() {},
     lineTo() {},
+    quadraticCurveTo() {},
     arc() {},
     closePath() {},
     fill() {},
@@ -604,9 +605,14 @@ describe('apogee ui shell', () => {
     // --- Wait 2160 unpressed ticks: legs 1-3 are West Loop (P = 360), so
     // each arm expires LATE at 2P = 720 ticks and the third expiry with its
     // spent third seal ends the shift. ---
-    for (let i = 0; i < 2160; i += 1) {
-      tick();
+    const live = host.querySelector('[aria-live="polite"]');
+    const announcements = new Set();
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 720; j++) tick();
+      expect(live.textContent).toBe('LATE');
+      announcements.add(live.firstChild);
     }
+    expect(announcements.size).toBe(3);
     expect(last().phase).toBe('results');
     expect(last().score).toBe(150);
     expect(last().leg).toBe(1);
@@ -1041,5 +1047,70 @@ describe('apogee ui sound', () => {
     expect(audio.closeCount()).toBe(1);
 
     host.remove();
+  });
+});
+describe('postal artwork and timing', () => {
+  const box = layout(360, 240, 1);
+  const orbit = step(initial(), true);
+  const flight = step(wait(orbit, 90), true);
+
+  it('keeps Return AB clear and paints the loaded envelope above the HUD', () => {
+    for (const age of [71, 75]) {
+      const s = wait(step({ ...orbit, leg: 4, age }, true), 30);
+      const ctx = recordingCtx();
+      const order = [];
+      ctx.fillText = (text, x) => {
+        if (text === '4/12') {
+          expect(x).toBeLessThan(300);
+          order.push('progress');
+        }
+      };
+      ctx.rect = (x, y, w, h) => { if (w === 22 && h === 16) order.push('envelope'); };
+      draw(ctx, box, scene(s, false, true));
+      expect(order).toEqual(['progress', 'envelope']);
+    }
+  });
+
+  it('includes longest chain and retry in a compact final receipt', () => {
+    const ctx = recordingCtx();
+    draw(ctx, box, scene({ ...initial(), phase: 'results', leg: 12, score: 2750,
+      longest: 12, receipt: 'PAID 250' }, false, true));
+    expect(ctx.texts).toEqual(expect.arrayContaining(['12/12', '2750', expect.stringMatching(/LONGEST ×12.*RETRY/)]));
+  });
+
+  it('draws the connected idle mark and serrated seals even on phones', () => {
+    const ctx = recordingCtx();
+    ctx.quadraticCurveTo = vi.fn();
+    ctx.arc = vi.fn();
+    ctx.lineTo = vi.fn();
+    draw(ctx, box, scene(initial(), false, true));
+    expect(ctx.arc).toHaveBeenCalledWith(8, 16, 5, expect.any(Number), expect.any(Number));
+    expect(ctx.quadraticCurveTo).toHaveBeenCalled();
+    expect(ctx.arc.mock.calls.some(([x]) => x >= 648)).toBe(false);
+    expect(ctx.lineTo.mock.calls.filter(([x]) => x > 630).length).toBeGreaterThan(20);
+  });
+
+  it('peels, rewinds and stamps without moving the reduced-motion cues', () => {
+    const failed = { ...orbit, receipt: 'EMPTY', misses: 1 };
+    expect(scene(wait(orbit, 4)).strip).toBeTruthy();
+    expect(scene(wait(orbit, 4), true).strip).toBeNull();
+    expect(scene(wait(failed, 4)).rewind).not.toEqual(scene(wait(failed, 8)).rewind);
+    expect(scene(wait(failed, 4), true).rewind).toBeNull();
+    expect(scene(failed).hud.receiptOffset).toBeGreaterThan(0);
+    expect(scene(failed, true).hud.receiptOffset).toBe(0);
+    expect(scene(orbit).legView.comb).not.toEqual(scene(wait(orbit, 90)).legView.comb);
+    expect(scene(orbit).legView.comb).toEqual(scene(orbit, true).legView.comb);
+  });
+
+  it('retracts the tether, keeps the ideal guide and carries the pickup', () => {
+    expect(scene(flight).tether).toBeTruthy();
+    expect(scene(wait(flight, 15)).tether).toBeNull();
+    expect(scene({ ...flight, k: 20 }).legView.path).toEqual(scene(orbit).legView.path);
+    for (const reduced of [true, false]) {
+      const ctx = recordingCtx();
+      ctx.fillRect = vi.fn();
+      draw(ctx, box, scene(wait(flight, 36), reduced, true));
+      expect(ctx.fillRect).toHaveBeenCalledWith(-8, -8, 16, 16);
+    }
   });
 });

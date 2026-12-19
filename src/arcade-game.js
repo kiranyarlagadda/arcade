@@ -147,6 +147,7 @@ export class ArcadeGame extends HTMLElement {
   #teardown = [];
   #docHidden = false;
   #offscreen = false;
+  #manualPause = false;
 
   connectedCallback() {
     ensureBaseStyle();
@@ -197,11 +198,13 @@ export class ArcadeGame extends HTMLElement {
 
   /** Pause the running game, e.g. when scrolled off screen or backgrounded. */
   pause() {
+    this.#manualPause = true;
     this.game?.pause?.();
   }
 
   /** Resume a paused game. */
   resume() {
+    this.#manualPause = false;
     if (this.#docHidden || this.#offscreen) return;
     this.game?.resume?.();
   }
@@ -212,12 +215,14 @@ export class ArcadeGame extends HTMLElement {
   }
 
   #applyVisibility() {
-    if (this.#docHidden || this.#offscreen) this.game?.pause?.();
+    if (this.#manualPause || this.#docHidden || this.#offscreen) this.game?.pause?.();
     else this.game?.resume?.();
   }
 
   async #load(name) {
     const token = ++this.#token;
+    // A manual pause belongs to the outgoing cartridge.
+    this.#manualPause = false;
 
     this.game?.dispose?.();
     this.game = null;

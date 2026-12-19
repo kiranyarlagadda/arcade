@@ -184,12 +184,10 @@ function legViewFor(s) {
   const limit = longLeg ? WINDOW_LIMITS[lapIndex][0] : WINDOW_LIMITS[lapIndex][1];
   const delta = (2 * Math.PI * limit) / row.P;
 
-  // The dotted preview bows toward the leg's original normal; in flight it
-  // traces the frozen release, in orbit it previews the ideal k = 0 arc.
-  const pathK = s.phase === 'flight' ? s.k : 0;
+  // Keep the ideal route visible even after an off-centre release.
   const path = [];
   for (let f = 0; f <= 60; f += 1.5) {
-    path.push(point(s.leg, pathK, f));
+    path.push(point(s.leg, 0, f));
   }
 
   // Toothed window: sample the rim across the successful-offset span.
@@ -207,14 +205,20 @@ function legViewFor(s) {
     y2: row.S.y - (ARM + 12) * row.N.y,
   };
 
-  // Comb parked at the window's leading edge, teeth pointing outward.
-  const lead = rotate(row.N, -delta);
-  const comb = {
-    x: row.S.x - ARM * lead.x,
-    y: row.S.y - ARM * lead.y,
-    angle: Math.atan2(-lead.y, -lead.x),
+  // The two racks interlock outside the envelope at the launch bearing.
+  const theta = 2 * Math.PI * offset(s.age, row.P) / row.P;
+  const normal = rotate(row.N, theta);
+  const comb = s.phase === 'orbit' ? {
+    x: row.S.x - 60 * normal.x,
+    y: row.S.y - 60 * normal.y,
+    angle: Math.atan2(normal.y, normal.x) - Math.PI / 2,
+  } : null;
+  const notch = {
+    x: row.S.x - 50 * row.N.x,
+    y: row.S.y - 50 * row.N.y,
+    angle: Math.atan2(row.N.y, row.N.x) + Math.PI / 2,
   };
-  return { path, window, precision, comb, centre: row.S };
+  return { path, window, precision, comb, notch, centre: row.S };
 }
 
 /**
@@ -228,7 +232,7 @@ function bottomLine(s, compact) {
   if (s.phase === 'results') {
     const retry = 'TAP TO RETRY';
     return compact
-      ? `${s.receipt} • ${s.leg}/12 • ${s.score} • ${retry}`
+      ? `${s.receipt} • LONGEST ×${s.longest} • ${retry}`
       : `${s.receipt} • ${s.leg}/12 • ${s.score} • LONGEST ${s.longest} • ${retry}`;
   }
   if (s.receipt) {
@@ -298,19 +302,19 @@ export function scene(s, reduced = false, compact = false) {
     }
   }
 
-  // A failure rewinds to the same departure; mark it until the next press,
-  // unless reduced motion removes the rewind cue.
-  let rewind = null;
-  if (
-    s.phase === 'orbit' && s.age === 0 && hasRouteRow && !reduced &&
-    FAILURE_RECEIPTS.includes(s.receipt)
-  ) {
-    rewind = rimPoint(route(s.leg), (2 * Math.PI * offset(0, route(s.leg).P)) / route(s.leg).P);
-  }
-
+  // Animate only decoration. The real courier is already back on the rim.
+  const approaching = s.phase === 'orbit' && hasRouteRow;
+  const rewind = approaching && !reduced && s.age < 18 && FAILURE_RECEIPTS.includes(s.receipt)
+    ? orbitFrame(s.leg, (18 - s.age) * 4)
+    : null;
+  const tether = approaching ? courier
+    : s.phase === 'flight' && hasRouteRow && !reduced && s.f < 10
+      ? rimPoint(route(s.leg), 2 * Math.PI * s.k / route(s.leg).P)
+      : null;
   const lapIndex = Math.min(Math.floor(s.leg / 4), LAP_LABELS.length - 1);
-  const strip = s.phase === 'idle' && !compact && hasRouteRow
-    ? { text: `${LAP_LABELS[lapIndex]} • ${String(s.leg + 1).padStart(2, '0')}/12` }
+  const peeling = approaching && !reduced && !s.receipt && s.age < 16;
+  const strip = s.phase === 'idle' || peeling
+    ? { text: compact ? '' : 'WEST LOOP • 01/12', peel: peeling ? s.age / 16 : 0 }
     : null;
 
   const chainText = inTransfer && s.chain > 0
@@ -338,6 +342,7 @@ export function scene(s, reduced = false, compact = false) {
     chute,
     bearing,
     rewind,
+    tether,
     strip,
     // Board-level route map: station centres only, never a leg lookup that
     // could read past leg 11.
@@ -349,6 +354,7 @@ export function scene(s, reduced = false, compact = false) {
       score: String(s.score),
       seals: s.seals,
       chainText,
+      receiptOffset: approaching && !reduced && s.receipt ? Math.max(0, 10 - s.age) * 0.7 : 0,
       bottom: bottomLine(s, compact),
     },
   };
@@ -376,12 +382,13 @@ function drawParcel(ctx, p) {
 }
 
 /**
- * Draw the ivory envelope courier with its cutout flap, plus the small
- * comb tooth that meshes with the rim comb at the launch window.
+ * Draw the envelope and fold the parcel onto its saddle after pickup.
  * @param {CanvasRenderingContext2D} ctx
  * @param {{x: number, y: number, angle: number}} courier
+ * @param {boolean} loaded
+ * @param {number} fold
  */
-function drawCourier(ctx, courier) {
+function drawCourier(ctx, courier, loaded, fold) {
   ctx.save();
   ctx.translate(courier.x, courier.y);
   ctx.rotate(courier.angle);
@@ -407,15 +414,11 @@ function drawCourier(ctx, courier) {
   ctx.lineTo(3, 1);
   ctx.closePath();
   ctx.fill();
-  // Courier-side comb tooth on the trailing edge.
-  ctx.strokeStyle = COLORS.teal;
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  for (let i = -1; i <= 1; i += 1) {
-    ctx.moveTo(-11, i * 4);
-    ctx.lineTo(-15, i * 4);
+  if (loaded) {
+    ctx.translate(-9 * fold, -6 * fold);
+    ctx.scale(1 - 0.25 * fold, 1 - 0.25 * fold);
+    drawParcel(ctx, { x: 0, y: 0 });
   }
-  ctx.stroke();
   ctx.restore();
 }
 
@@ -447,11 +450,12 @@ function drawToothedArc(ctx, points, centre) {
 }
 
 /**
- * Draw the comb parked at the window's leading edge.
+ * Offset the moving teeth by half a pitch so they mesh at the centre.
  * @param {CanvasRenderingContext2D} ctx
  * @param {{x: number, y: number, angle: number}} comb
+ * @param {boolean} [moving]
  */
-function drawComb(ctx, comb) {
+function drawComb(ctx, comb, moving = false) {
   ctx.save();
   ctx.translate(comb.x, comb.y);
   ctx.rotate(comb.angle);
@@ -463,9 +467,10 @@ function drawComb(ctx, comb) {
   ctx.stroke();
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  for (let i = -2; i <= 2; i += 1) {
-    ctx.moveTo(i * 4, 0);
-    ctx.lineTo(i * 4, 6);
+  const span = moving ? 6 : 8;
+  for (let x = -span; x <= span; x += 4) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 7);
   }
   ctx.stroke();
   ctx.restore();
@@ -511,19 +516,24 @@ function drawRewind(ctx, p) {
 /**
  * Draw the idle perforated postal strip and its orbit-and-parcel icon.
  * @param {CanvasRenderingContext2D} ctx
- * @param {{text: string}} strip
+ * @param {{text: string, peel: number}} strip
  */
 function drawStrip(ctx, strip) {
   // Icon: open teal orbit around (8,16) radius 5 with an amber tied box at
   // (18,6), scaled up from the 24x24 selector viewBox.
   ctx.save();
-  ctx.translate(360 - 36, 190 - 36);
+  ctx.globalAlpha = 1 - strip.peel;
+  ctx.translate(0, -60 * strip.peel);
+  ctx.save();
+  ctx.translate(324, strip.text ? 154 : 204);
+  ctx.lineCap = 'round';
   ctx.scale(3, 3);
   ctx.strokeStyle = COLORS.teal;
   ctx.lineWidth = 2;
   ctx.beginPath();
   // Open orbit: leave the upper-right quadrant open.
-  ctx.arc(8, 16, 5, Math.PI * 0.25, Math.PI * 1.75);
+  ctx.arc(8, 16, 5, 0, Math.PI * 1.5);
+  ctx.quadraticCurveTo(13, 11, 15, 6);
   ctx.stroke();
   ctx.fillStyle = COLORS.amber;
   ctx.fillRect(15, 3, 6, 6);
@@ -537,7 +547,14 @@ function drawStrip(ctx, strip) {
   ctx.stroke();
   ctx.restore();
 
-  // Perforated strip behind the lap and leg lettering.
+  if (!strip.text) {
+    ctx.restore();
+    return;
+  }
+  // Peel around the left perforation.
+  ctx.translate(240, 252);
+  ctx.rotate(-strip.peel * 0.32);
+  ctx.translate(-240, -252);
   ctx.fillStyle = COLORS.ivory;
   ctx.fillRect(240, 236, 240, 32);
   ctx.strokeStyle = COLORS.bg;
@@ -550,6 +567,7 @@ function drawStrip(ctx, strip) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(strip.text, 360, 252);
+  ctx.restore();
 }
 
 /**
@@ -572,13 +590,20 @@ function drawHud(ctx, frame, layoutBox) {
   ctx.fillText(hud.route, 16, HUD_BAND / 2);
   ctx.fillStyle = COLORS.ivory;
   ctx.textAlign = 'center';
-  ctx.fillText(hud.progress, 360, HUD_BAND / 2);
+  // Leave x=300…420 clear for the Return AB pickup.
+  ctx.fillText(hud.progress, 230, HUD_BAND / 2);
   ctx.textAlign = 'right';
   ctx.fillText(hud.score, 620, HUD_BAND / 2);
   ctx.fillStyle = COLORS.rose;
   for (let i = 0; i < hud.seals; i += 1) {
     ctx.beginPath();
-    ctx.arc(648 + i * 18, HUD_BAND / 2, 5, 0, Math.PI * 2);
+    const x = 644 + i * 24;
+    for (let j = 0; j < 20; j++) {
+      const angle = j * Math.PI / 10;
+      const radius = j % 2 ? 6 : 10;
+      ctx.lineTo(x + radius * Math.cos(angle), HUD_BAND / 2 + radius * Math.sin(angle));
+    }
+    ctx.closePath();
     ctx.fill();
   }
 
@@ -586,7 +611,7 @@ function drawHud(ctx, frame, layoutBox) {
   if (hud.bottom) {
     ctx.fillStyle = COLORS.ivory;
     ctx.textAlign = 'left';
-    ctx.fillText(hud.bottom, 16, LOGICAL_H - HUD_BAND / 2);
+    ctx.fillText(hud.bottom, 16, LOGICAL_H - HUD_BAND / 2 + hud.receiptOffset);
     // The moving receipt unrolls with a perforated tear line; reduced
     // motion drops the cue but keeps the line itself.
     if (!frame.reduced && frame.receipt) {
@@ -663,7 +688,19 @@ export function draw(ctx, layoutBox, sceneFrame) {
     ctx.moveTo(view.precision.x1, view.precision.y1);
     ctx.lineTo(view.precision.x2, view.precision.y2);
     ctx.stroke();
-    drawComb(ctx, view.comb);
+    drawComb(ctx, view.notch);
+    if (view.comb) drawComb(ctx, view.comb, true);
+    if (sceneFrame.tether) {
+      const { centre } = view;
+      const reach = 1 - sceneFrame.f / 10;
+      ctx.strokeStyle = COLORS.track;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(centre.x, centre.y);
+      ctx.lineTo(centre.x + reach * (sceneFrame.tether.x - centre.x),
+        centre.y + reach * (sceneFrame.tether.y - centre.y));
+      ctx.stroke();
+    }
   }
 
   if (sceneFrame.chute) {
@@ -693,9 +730,6 @@ export function draw(ctx, layoutBox, sceneFrame) {
     ctx.globalAlpha = 1;
   }
 
-  if (sceneFrame.courier) {
-    drawCourier(ctx, sceneFrame.courier);
-  }
   if (sceneFrame.bearing) {
     drawBearing(ctx, sceneFrame.bearing);
   }
@@ -707,5 +741,9 @@ export function draw(ctx, layoutBox, sceneFrame) {
   }
 
   drawHud(ctx, sceneFrame, layoutBox);
+  if (sceneFrame.courier) {
+    const fold = sceneFrame.reduced ? 1 : Math.min(1, Math.max(0, sceneFrame.f - 30) / 6);
+    drawCourier(ctx, sceneFrame.courier, sceneFrame.loaded, fold);
+  }
   ctx.restore();
 }
