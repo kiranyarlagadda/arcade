@@ -165,7 +165,9 @@ describe('volley input adapter', () => {
     let mode = 'local';
     /** @type {string[]} */
     const actions = [];
+    const view = createView(element);
     const input = bindInput(element, COURT, {
+      controls: view.element,
       mode: () => mode,
       toCourt: (event) => ({ x: event.clientX, y: event.clientY }),
       action: (name) => {
@@ -179,7 +181,8 @@ describe('volley input adapter', () => {
     for (const button of buttons) {
       expect(button).not.toBeNull();
     }
-    expect(element.style.touchAction).toBe('none');
+    expect(element.querySelectorAll('button')).toHaveLength(7);
+    expect(element.style.touchAction).not.toBe('none');
     for (const button of buttons) {
       expect(button.style.touchAction).not.toBe('none');
     }
@@ -214,6 +217,8 @@ describe('volley input adapter', () => {
 
     input.dispose();
     input.dispose();
+    buttons[4].click();
+    view.dispose();
     expect(element.querySelector('button')).toBeNull();
     expect(element.style.touchAction).toBe('');
     element.dispatchEvent(key('keydown', 'w'));
@@ -257,7 +262,7 @@ describe('volley input adapter', () => {
 
 // A canvas stand-in that keeps every drawing call, stamped with the style that
 // was in force when it happened, so a frame can be read back as data.
-const STYLED = ['fillStyle', 'strokeStyle', 'lineWidth', 'globalAlpha', 'font', 'textAlign', 'textBaseline'];
+const STYLED = ['shadowColor', 'shadowBlur', 'fillStyle', 'strokeStyle', 'lineWidth', 'globalAlpha', 'font', 'textAlign', 'textBaseline'];
 
 function stubContext() {
   const calls = [];
@@ -290,6 +295,7 @@ function stubContext() {
     closePath() { record('closePath', []); },
     moveTo(...args) { record('moveTo', args); },
     lineTo(...args) { record('lineTo', args); },
+    roundRect(...args) { record('roundRect', args); },
     rect(...args) { record('rect', args); },
     arc(...args) { record('arc', args); },
     fill() { record('fill', []); },
@@ -345,6 +351,50 @@ describe('volley view', () => {
     restore('matchMedia', originalMatchMedia);
   });
 
+  it('lights both rounded paddles and the ball and points the hook in the selected direction', () => {
+    const stub = stubContext();
+    HTMLCanvasElement.prototype.getContext = () => stub.ctx;
+    const view = createView(mount());
+    try {
+      view.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 600, height: 400 });
+      view.resize();
+      const state = newMatch({ mode: 'local', level: 'normal', target: 5 });
+      state.players[0].charged = true;
+      for (const aim of [-1, 1]) {
+        state.players[0].aim = aim;
+        stub.calls.length = 0;
+        view.draw(state);
+        expect(callsOf(stub.calls, 'roundRect')).toHaveLength(2);
+        const lit = callsOf(stub.calls, 'fill').filter(call => call.shadowBlur > 0);
+        expect(lit.map(call => call.fillStyle)).toEqual(['#eef1f8', '#ffb454', '#7fb0ff']);
+        const tip = callsOf(stub.calls, 'lineTo').find(call => call.strokeStyle === '#0e1118');
+        expect(Math.sign(tip.args[1] - 20)).toBe(aim);
+      }
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('marks the opening catch and keeps the cue until a hook is spent', () => {
+    const stub = stubContext();
+    HTMLCanvasElement.prototype.getContext = () => stub.ctx;
+    const view = createView(mount());
+    try {
+      view.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 600, height: 400 });
+      view.resize();
+      const state = newMatch({ mode: 'local', level: 'normal', target: 5 });
+      view.draw({ ...state, phase: 'idle' });
+      expect(callsOf(stub.calls, 'fillRect').map(call => call.args)).toContainEqual([4, 158, 24, 4]);
+      const band = () => callsOf(stub.calls, 'fillText').at(-1).args[0];
+      view.draw({ ...state, scores: [1, 0], longest: 3 });
+      expect(band()).toBe('Catch the stripe · Tap a hook · Bend after halfway');
+      view.draw({ ...state, curves: [0, 1], longest: 3 });
+      expect(band()).toBe('Longest 3');
+    } finally {
+      view.dispose();
+    }
+  });
+
   it('inverts letterboxing without applying device scale twice', () => {
     // --- a 900x400 CSS box at left 10 top 20 on a DPR 3 host
     const rect = { left: 10, top: 20, width: 900, height: 400 };
@@ -392,6 +442,8 @@ describe('volley view', () => {
     const first = callsOf(stub.calls, 'setTransform');
     expect(first).toHaveLength(1);
     expect(first[0].args).toEqual([2, 0, 0, 2, 300, 0]);
+    const [left, , width] = callsOf(stub.calls, 'clearRect')[0].args;
+    expect([left, width]).toEqual([-150, 900]);
     const drawn = stub.calls.length;
     view.draw(match);
     expect(stub.calls.length - drawn).toBe(drawn);
@@ -483,6 +535,65 @@ describe('volley match controller', () => {
     document.body.replaceChildren();
   });
 
+  it('paints an idle opening on mount, resize and reset with one control set', () => {
+    const host = mount();
+    const phases = [];
+    host.addEventListener('game-state', e => phases.push(e.detail.state?.phase));
+    const game = create({ container: host });
+    try {
+      const { draw } = createView.mock.results.at(-1).value;
+      expect(draw.mock.calls.at(-1)?.[0]).toMatchObject({
+        phase: 'idle', ball: { x: 300, y: 160 }, players: [{ y: 160 }, { y: 160 }],
+      });
+      expect(host.querySelectorAll('button')).toHaveLength(7);
+      expect(host.style.touchAction).not.toBe('none');
+      game.resize();
+      expect(draw).toHaveBeenCalledTimes(2);
+      game.restart();
+      game.setParams({ target: 11 });
+      expect(phases).toEqual(['idle', 'countdown', 'idle']);
+      expect(draw.mock.calls.at(-1)[0]).toMatchObject({ phase: 'idle', params: { target: 11 } });
+    } finally {
+      game.dispose();
+    }
+  });
+
+  it('stops the terminal tick when a parent removes the host during game-result', () => {
+    const parent = mount();
+    const host = document.createElement('div');
+    parent.append(host);
+    const seed = newMatch({ mode: 'local', level: 'normal', target: 5 });
+    seed.phase = 'running';
+    seed.scores = [4, 4];
+    Object.assign(seed.ball, { x: 66, y: 199, vx: -6, vy: 0 });
+    newMatchSpy.mockReturnValueOnce(seed);
+    let callback;
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(fn => {
+      callback = fn;
+      return 1;
+    });
+    const game = create({ container: host, params: seed.params });
+    const draw = createView.mock.results.at(-1).value.draw;
+    const results = [];
+    parent.addEventListener('game-result', e => {
+      results.push(e.detail.stats.winner);
+      host.remove();
+      game.dispose();
+      draw.mockClear();
+    });
+    try {
+      game.restart();
+      callback(0);
+      callback(20);
+      expect(results).toEqual(['right']);
+      expect(draw).not.toHaveBeenCalled();
+      expect(raf).toHaveBeenCalledTimes(2);
+    } finally {
+      game.dispose();
+      raf.mockRestore();
+    }
+  });
+
   it('caps stalled frames and reports one terminal point', () => {
     // --- one fake rAF queue stands in for the display
     const queued = [];
@@ -535,6 +646,8 @@ describe('volley match controller', () => {
       // same factory.
       expect(queued).toHaveLength(0);
       expect(newMatchSpy.mock.calls.length).toBe(callsBefore);
+      expect(states.shift().state.phase).toBe('idle');
+      drawSpy.mockClear();
 
       // --- serve local at target 5 from idle
       container.querySelector('[data-action="serve"]').click();
@@ -617,6 +730,7 @@ describe('volley match controller', () => {
       element.dispatchEvent(key('keydown', ' '));
       expect(queued).toHaveLength(1);
       expect(newMatchSpy.mock.calls.at(-1)[0]).toEqual({ mode: 'local', level: 'normal', target: 5 });
+      expect(container.querySelector('.volley-status').textContent).not.toContain('wins');
       pump(5000);
       pump(5020);
       expect(drawSpy.mock.calls.at(-1)[0].countdown).toBe(59);
@@ -745,7 +859,7 @@ describe('volley match controller', () => {
         ['play', 'left'],
         ['play', 'spend'],
       ]);
-      expect(states.map((entry) => entry.state.phase)).toEqual(['countdown', 'running']);
+      expect(states.map((entry) => entry.state.phase)).toEqual(['idle', 'countdown', 'running']);
 
       // --- the real bank cue projects to the gate's note table
       expect(score('volley', 'bank').map((note) => [note.hz, note.delay, note.ms]))
@@ -761,7 +875,7 @@ describe('volley match controller', () => {
       expect(log).toHaveLength(afterOpening + 1);
       expect(log.filter((entry) => entry[0] === 'setEnabled')).toHaveLength(2);
       expect(soundButton.closest('[data-sound]').dataset.sound).toBe('false');
-      expect(states.map((entry) => entry.state.phase)).toEqual(['countdown', 'running']);
+      expect(states.map((entry) => entry.state.phase)).toEqual(['idle', 'countdown', 'running']);
       expect([drawSpy.mock.calls.at(-1)[0].phase, drawSpy.mock.calls.at(-1)[0].rally])
         .toEqual(['running', 3]);
 
@@ -777,7 +891,7 @@ describe('volley match controller', () => {
       const beforeReset = log.length;
       game.setParams({ target: 5 });
       expect(log.slice(beforeReset)).toEqual([['setEnabled', false], 'stop']);
-      expect(states.at(-1)).toEqual({ state: null });
+      expect(states.at(-1).state.phase).toBe('idle');
       game.dispose();
 
       // --- a separate unassisted opening loses the point and nothing else
@@ -847,6 +961,31 @@ describe('volley match controller', () => {
 });
 
 describe('volley host entry', () => {
+  it('reflects menu and sound choices without restarting on the attribute echo', async () => {
+    const host = document.createElement('arcade-game');
+    host.setAttribute('name', 'volley');
+    const ready = new Promise(resolve => host.addEventListener('game-ready', resolve));
+    document.body.append(host);
+    await ready;
+    const states = [];
+    host.addEventListener('game-state', e => states.push(e.detail.state));
+    for (const [key, value] of Object.entries({ mode: 'local', level: 'hard', target: '11' })) {
+      const select = host.querySelector('[data-param=' + key + ']');
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+      expect(host.getAttribute(key)).toBe(value);
+    }
+    host.querySelector('[data-action=serve]').click();
+    host.querySelector('[data-action=sound]').click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(host.getAttribute('sound')).toBe('true');
+    expect(states).toHaveLength(1);
+    expect(states[0]).toMatchObject({
+      phase: 'countdown', params: { mode: 'local', level: 'hard', target: 11 },
+    });
+    host.remove();
+  });
+
   it('loads volley once and respects typed host attributes', async () => {
     // One macrotask turn flushes the host's MutationObserver records, so a
     // retyped attribute has reached the game before the next assertion.
@@ -898,9 +1037,10 @@ describe('volley host entry', () => {
     element.setAttribute('target', '11');
     await flush();
 
+    expect(states.shift().state.phase).toBe('idle');
     expect(states).toHaveLength(2);
     expect(states[0].state.phase).toBe('countdown');
-    expect(states[1]).toEqual({ state: null });
+    expect(states[1].state).toMatchObject({ phase: 'idle', params: { target: 11 } });
     expect(root.dataset.target).toBe('11');
     expect(root.dataset.sound).toBe('false');
 

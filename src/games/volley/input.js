@@ -2,7 +2,7 @@
  * DOM input adapter for Volley: held movement keys sampled as down minus up,
  * queued hook tap edges drained once per sample, drag pointers locked to the
  * court half captured at down, and Space/P plus labelled button clicks mapped
- * through the host's action callback. Owns its buttons, scoped styles and
+ * through the host's action callback. Uses the view’s buttons and owns
  * every listener it adds. No host registration and no game state.
  */
 
@@ -15,22 +15,6 @@ const TAP_KEYS = new Map([
   ['l', [1, 1]],
 ]);
 const NATIVE_CONTROLS = 'button, a, input, select, textarea, [contenteditable]';
-
-const CONTROL_CSS = `
-.volley-input { display: flex; flex-wrap: wrap; gap: 4px; }
-.volley-input button {
-  font: inherit;
-  color: inherit;
-  background: none;
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  touch-action: manipulation;
-}
-.volley-input button:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-}
-`;
 
 /**
  * @typedef {object} VolleyCourt
@@ -46,6 +30,7 @@ const CONTROL_CSS = `
 
 /**
  * @typedef {object} VolleyInputOptions
+ * @property {HTMLElement} [controls] View containing the action buttons.
  * @property {() => string} mode
  * @property {(event: Event) => VolleyPoint | null} toCourt
  * @property {(name: string) => void} action
@@ -86,33 +71,18 @@ export function bindInput(element, court, options) {
   const sideById = new Map();
   /** @type {[number | null, number | null]} */
   const idBySide = [null, null];
-  /** @type {Array<{ button: HTMLElement, onClick: (event: Event) => void }>} */
-  const buttons = [];
   let disposed = false;
+  const buttons = options.controls?.querySelectorAll('[data-action]') ?? [];
+  const hooks = { 'left-up': [0, -1], 'left-down': [0, 1], 'right-up': [1, -1], 'right-down': [1, 1] };
 
-  const previousTouchAction = element.style.touchAction;
-  element.style.touchAction = 'none';
-
-  const style = document.createElement('style');
-  style.textContent = CONTROL_CSS;
-  const panel = document.createElement('div');
-  panel.className = 'volley-input';
-  element.append(style, panel);
-
-  function addControl(label, run) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.setAttribute('aria-label', label);
-    button.textContent = label;
-    const onClick = () => {
-      if (!disposed) {
-        run();
-      }
-    };
-    button.addEventListener('click', onClick);
-    buttons.push({ button, onClick });
-    panel.append(button);
+  function onClick(event) {
+    if (disposed) return;
+    const name = event.currentTarget.dataset.action;
+    if (hooks[name]) queueTap(...hooks[name]);
+    else options.action(name);
   }
+
+  for (const button of buttons) button.addEventListener('click', onClick);
 
   function queueTap(side, tap) {
     if (side === 1 && options.mode() === 'solo') {
@@ -120,13 +90,6 @@ export function bindInput(element, court, options) {
     }
     taps[side].push(tap);
   }
-
-  addControl('Left hook up', () => queueTap(0, -1));
-  addControl('Left hook down', () => queueTap(0, 1));
-  addControl('Right hook up', () => queueTap(1, -1));
-  addControl('Right hook down', () => queueTap(1, 1));
-  addControl('Serve', () => options.action('serve'));
-  addControl('Pause', () => options.action('pause'));
 
   function isNativeControl(target) {
     return target instanceof Element && target.closest(NATIVE_CONTROLS) !== null;
@@ -303,13 +266,7 @@ export function bindInput(element, court, options) {
     element.removeEventListener('lostpointercapture', onPointerRelease);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onWindowBlur);
-    for (const { button, onClick } of buttons) {
-      button.removeEventListener('click', onClick);
-      button.remove();
-    }
-    panel.remove();
-    style.remove();
-    element.style.touchAction = previousTouchAction;
+    for (const button of buttons) button.removeEventListener('click', onClick);
   }
 
   return { sample, clear, queueTap, dispose };

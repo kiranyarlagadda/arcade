@@ -44,6 +44,7 @@ export const PALETTE = Object.freeze({
   ball: '#eef1f8',
 });
 
+const MONO = "ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace";
 const FRAME_W = 600;
 const FRAME_H = 400;
 const COURT_W = 600;
@@ -80,26 +81,49 @@ const REQUIRED = Object.freeze([
 ]);
 
 const VIEW_CSS = `
-.volley-view { display: flex; flex-direction: column; gap: 4px; color: #eef1f8; font: 14px ui-monospace, monospace; }
-.volley-view .volley-court { display: block; flex: 1 1 auto; min-height: 0; width: 100%; background: #0e1118; }
-.volley-view .volley-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.volley-view .volley-row label { display: inline-flex; align-items: center; gap: 4px; }
-.volley-view select, .volley-view button {
-  font: inherit;
-  color: inherit;
-  background: #131a29;
-  border: 1px solid #5c6478;
-  border-radius: 4px;
-  touch-action: manipulation;
+.volley-view {
+  position:absolute; inset:0; display:grid; padding:5px; gap:4px;
+  grid-template:repeat(2,minmax(44px,1fr)) 18px 44px / repeat(6,minmax(44px,1fr));
+  --line:rgba(255,255,255,.10); --raised:#161b27; --surface:#0e1118;
+  background:#04050a; color:#eef1f8; font:500 12px ${MONO}; font-variant-numeric:tabular-nums;
+  container-type:inline-size;
 }
-.volley-view select:focus-visible, .volley-view button:focus-visible {
-  outline: 2px solid #ffb454;
-  outline-offset: 2px;
+.volley-view .volley-row { display:contents }
+.volley-view .volley-court {
+  grid-area:1/1/3/-1; justify-self:center; width:calc(100% - 96px); height:100%;
+  min-width:0; min-height:0; background:var(--surface); border-radius:12px; box-shadow:0 0 0 1px var(--line);
 }
-.volley-view .volley-status { margin: 0; min-height: 1.2em; color: #9aa3b8; }
-@media (max-width: 640px) {
-  .volley-view .volley-row { min-height: 44px; }
-  .volley-view select, .volley-view button { min-height: 44px; min-width: 44px; }
+.volley-view label,.volley-view button,.volley-view select {
+  grid-row:4; position:relative; box-sizing:border-box; min-width:44px; min-height:44px;
+  font:inherit; border-radius:10px; touch-action:manipulation;
+}
+.volley-view button,.volley-view select {
+  cursor:pointer; border:1px solid var(--line); background:var(--raised); color:inherit; padding:0;
+}
+.volley-view label,.volley-view [data-action=sound] {
+  color:#9aa3b8; text-align:center; text-transform:uppercase; font-size:10px;
+}
+.volley-view label { padding-top:5px; isolation:isolate }
+.volley-view select {
+  position:absolute; inset:0; width:100%; z-index:-1; appearance:none; text-align:center;
+  padding-top:14px; font-size:12px; color:#eef1f8; background:var(--surface);
+}
+.volley-view [data-action=sound] { font-size:12px; color:#eef1f8 }
+.volley-view [data-action=sound]::before { content:'Sound'; display:block; color:#9aa3b8; font-size:10px }
+.volley-view [data-action^=left-],.volley-view [data-action^=right-] {
+  width:44px; height:44px; font-size:24px; color:#ffb454; grid-column:1;
+}
+.volley-view [data-action^=right-] {
+  grid-column:6; justify-self:end; color:#7fb0ff;
+}
+.volley-view [data-action$="-up"] { grid-row:1; align-self:end }
+.volley-view [data-action$="-down"] { grid-row:2; align-self:start }
+.volley-view [data-action=serve],.volley-view button:active { background:#ffb454; color:#0e1118 }
+.volley-view button[aria-pressed=true] { border-color:#5eead4; color:#5eead4 }
+.volley-view :is(button,select):focus-visible { outline:2px solid #5eead4; outline-offset:1px }
+.volley-view .volley-status { grid-area:3/1/4/-1; margin:0; text-align:center; line-height:18px; color:#ffb454 }
+@container (max-width:370px) {
+  .volley-view button,.volley-view select { font-size:11px }
 }
 `;
 
@@ -226,7 +250,13 @@ function paintPaddle(ctx, state, side) {
   const x = PADDLE_X[side];
   const y = courtY(player.y);
   ctx.fillStyle = side === 0 ? PALETTE.left : PALETTE.right;
-  ctx.fillRect(x, y - PADDLE_H / 2, PADDLE_W, PADDLE_H);
+  ctx.shadowColor = side === 0 ? 'rgba(255,180,84,.5)' : 'rgba(127,176,255,.5)';
+  ctx.shadowBlur = 14;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y - PADDLE_H / 2, PADDLE_W, PADDLE_H, PADDLE_W / 2);
+  else ctx.rect(x, y - PADDLE_H / 2, PADDLE_W, PADDLE_H);
+  ctx.fill();
+  ctx.shadowBlur = 0;
   ctx.fillStyle = PALETTE.ball;
   ctx.fillRect(x, y - STRIPE, PADDLE_W, STRIPE * 2);
 }
@@ -277,12 +307,12 @@ function paintHook(ctx, x, player, side) {
     ctx.strokeStyle = PALETTE.seam;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.rect(x - 6, 14, 12, 12);
+    ctx.rect(x - 9, 11, 18, 18);
     ctx.stroke();
     return;
   }
   ctx.fillStyle = colour;
-  ctx.fillRect(x - 6, 14, 12, 12);
+  ctx.fillRect(x - 9, 11, 18, 18);
   ctx.strokeStyle = PALETTE.felt;
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -290,9 +320,9 @@ function paintHook(ctx, x, player, side) {
     ctx.moveTo(x - 4, 20);
     ctx.lineTo(x + 4, 20);
   } else {
-    ctx.moveTo(x - 4, 20 + player.aim * 3);
-    ctx.lineTo(x, 20 - player.aim * 3);
-    ctx.lineTo(x + 4, 20 + player.aim * 3);
+    ctx.moveTo(x - 5, 20 - player.aim * 3);
+    ctx.lineTo(x, 20 + player.aim * 3);
+    ctx.lineTo(x + 5, 20 - player.aim * 3);
   }
   ctx.stroke();
 }
@@ -300,48 +330,31 @@ function paintHook(ctx, x, player, side) {
 /** The top band: tabular scores, the target, and both banks. */
 function paintHud(ctx, state) {
   ctx.textBaseline = 'middle';
-  ctx.font = 'bold 20px ui-monospace, monospace';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = PALETTE.left;
-  ctx.fillText(String(state.scores[0]), 16, 20);
-  ctx.textAlign = 'right';
-  ctx.fillStyle = PALETTE.right;
-  ctx.fillText(String(state.scores[1]), FRAME_W - 16, 20);
+  ctx.font = `500 26px ${MONO}`;
   ctx.textAlign = 'center';
-  ctx.font = '13px ui-monospace, monospace';
-  ctx.fillStyle = PALETTE.seam;
-  ctx.fillText(`TO ${state.params.target}`, FRAME_W / 2, 20);
-  paintHook(ctx, 52, state.players[0], 0);
-  paintHook(ctx, FRAME_W - 52, state.players[1], 1);
+  ctx.fillStyle = PALETTE.ball;
+  ctx.fillText(String(state.scores[0]), 264, 20);
+  ctx.fillText(String(state.scores[1]), 336, 20);
+  ctx.fillStyle = '#9aa3b8';
+  ctx.fillText(':', FRAME_W / 2, 20);
+  ctx.font = `19px ${MONO}`;
+  ctx.fillText(`TO ${state.params.target}`, 428, 20);
+  paintHook(ctx, 48, state.players[0], 0);
+  paintHook(ctx, FRAME_W - 48, state.players[1], 1);
 }
 
-/** Whether this is the still court the cartridge opens on. */
-function isOpening(state) {
-  return state.scores[0] === 0 && state.scores[1] === 0
-    && state.longest === 0 && state.curves[0] === 0 && state.curves[1] === 0;
-}
-
-/** The bottom band: the opening cue, then the longest rally once a curve is spent. */
+/** Keep teaching the hook until either side actually spends one. */
 function paintBand(ctx, state) {
-  const opening = isOpening(state);
-  ctx.font = '13px ui-monospace, monospace';
+  const opening = state.curves[0] === 0 && state.curves[1] === 0;
+  ctx.font = `18px ${MONO}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = PALETTE.seam;
+  ctx.fillStyle = '#eef1f8';
   ctx.fillText(opening ? CUE : `Longest ${state.longest}`, FRAME_W / 2, FRAME_H - 20);
-  if (!opening) {
-    return;
-  }
-  ctx.strokeStyle = PALETTE.seam;
-  ctx.lineWidth = 2;
-  for (const side of [0, 1]) {
-    const x = PADDLE_X[side] + PADDLE_W / 2;
-    const y = courtY(state.players[side].y) - PADDLE_H / 2 - 12;
-    ctx.beginPath();
-    ctx.moveTo(x - 6, y + 4);
-    ctx.lineTo(x, y - 4);
-    ctx.lineTo(x + 6, y + 4);
-    ctx.stroke();
+  if (state.phase === 'idle' || (state.phase === 'countdown' && !state.scores[0] && !state.scores[1])) {
+    // Opening serve arrives at y=120, independent of the human paddle.
+    ctx.fillStyle = PALETTE.left;
+    ctx.fillRect(4, courtY(120) - 2, 24, 4);
   }
 }
 
@@ -397,7 +410,8 @@ export function createView(container) {
     button.type = 'button';
     button.dataset.action = entry.action;
     button.setAttribute('aria-label', entry.label);
-    button.textContent = entry.label;
+    button.textContent = entry.action.endsWith('-up') ? '↑'
+      : entry.action.endsWith('-down') ? '↓' : entry.label;
     actionRow.appendChild(button);
   }
 
@@ -478,7 +492,9 @@ export function createView(container) {
       fit.backing * fit.scale, 0, 0, fit.backing * fit.scale,
       fit.backing * fit.marginX, fit.backing * fit.marginY,
     );
-    ctx.clearRect(0, 0, FRAME_W, FRAME_H);
+    // Light can extend past the logical frame into either letterbox margin.
+    ctx.clearRect(-fit.marginX / fit.scale, -fit.marginY / fit.scale,
+      fit.width / fit.scale, fit.height / fit.scale);
     ctx.fillStyle = PALETTE.felt;
     ctx.fillRect(0, 0, FRAME_W, FRAME_H);
 
@@ -492,7 +508,10 @@ export function createView(container) {
     ctx.fillStyle = PALETTE.ball;
     ctx.beginPath();
     ctx.arc(ball.x, courtY(ball.y), BALL_R, 0, TAU);
+    ctx.shadowColor = 'rgba(238,241,248,.6)';
+    ctx.shadowBlur = 12;
     ctx.fill();
+    ctx.shadowBlur = 0;
     paintPaddle(ctx, state, 0);
     paintPaddle(ctx, state, 1);
   }

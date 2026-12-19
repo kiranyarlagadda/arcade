@@ -38,7 +38,7 @@
 import { mountSound } from '../../audio/sound.js';
 import { bindInput } from './input.js';
 import { createView } from './render.js';
-import { newMatch, step } from './rules.js';
+import { idleCourt, newMatch, step } from './rules.js';
 
 /** The registry entry: title, sentence, tags and the params schema. */
 export const meta = Object.freeze({
@@ -77,13 +77,6 @@ const COURT = Object.freeze({ width: 600, height: 320 });
 const TICK_MS = 1000;
 const MAX_DEBT = 6000;
 const TRAIL_SLOTS = 4;
-const HOOK_BUTTONS = Object.freeze({
-  'left-up': [0, -1],
-  'left-down': [0, 1],
-  'right-up': [1, -1],
-  'right-down': [1, 1],
-});
-
 /** The logical frame size for a solo or local match, sound excluded. */
 function rulesFor(current) {
   return { mode: current.mode, level: current.level, target: current.target };
@@ -130,7 +123,8 @@ export function create({ container, params = {}, element } = {}) {
   // generation every queued callback is stamped with.
   let current = normalize(params);
   let state = null;
-  let reported = 'idle';
+  let idle = idleCourt(rulesFor(current));
+  let reported = null;
   let hostBlocked = false;
   let manualBlocked = false;
   let resultEmitted = false;
@@ -142,13 +136,15 @@ export function create({ container, params = {}, element } = {}) {
   const view = createView(container);
   const sound = mountSound(host, meta.name, current.sound);
   const input = bindInput(host, COURT, {
+    controls: view.element,
     mode: () => current.mode,
     toCourt: view.toCourt,
     action: handleAction,
   });
   const status = view.element.querySelector('.volley-status');
   const selects = [...view.element.querySelectorAll('select')];
-  const actionButtons = [...view.element.querySelectorAll('[data-action]')];
+  const soundButton = view.element.querySelector('[data-action=sound]');
+  const pauseButton = view.element.querySelector('[data-action=pause]');
   let observer = null;
   let rafId = null;
   let last = null;
@@ -182,13 +178,18 @@ export function create({ container, params = {}, element } = {}) {
     }
   }
 
-  /** Reflects the menu choices onto the view's own attributes. */
+  /** Skip equal writes so the host observer can echo a full patch safely. */
   function reflect() {
     const data = view.element.dataset;
     data.mode = current.mode;
     data.level = current.level;
     data.target = String(current.target);
     data.sound = String(current.sound);
+    soundButton.setAttribute('aria-pressed', data.sound);
+    soundButton.textContent = current.sound ? 'On' : 'Off';
+    for (const [key, value] of Object.entries(current)) {
+      if (host.getAttribute(key) !== String(value)) host.setAttribute(key, String(value));
+    }
   }
 
   /** The phase the host sees: idle, paused or the rules phase of the match. */
@@ -207,7 +208,8 @@ export function create({ container, params = {}, element } = {}) {
 
   /** Paints the committed match with the decoration the last ticks left. */
   function draw() {
-    view.draw(state, {
+    if (disposed) return;
+    view.draw(state ?? idle, {
       trail,
       glow: catchStamp === null || last === null ? null : last - catchStamp,
       now: last ?? 0,
@@ -248,6 +250,8 @@ export function create({ container, params = {}, element } = {}) {
     state = outcome.state;
     consume(outcome.effects);
     transition();
+    // A bubbling result listener can synchronously dispose, reset or restart.
+    if (disposed || state !== outcome.state) return;
     if (state.phase === 'running') {
       trail.push(before);
       if (trail.length > TRAIL_SLOTS) {
@@ -337,8 +341,11 @@ export function create({ container, params = {}, element } = {}) {
       return;
     }
     reported = next;
-    emit('game-state', { state: next === 'paused' ? { ...state, phase: 'paused' } : state });
-    if (next === 'results') {
+    const before = state;
+    pauseButton.textContent = manualBlocked ? 'Resume' : 'Pause';
+    pauseButton.setAttribute('aria-pressed', String(manualBlocked));
+    emit('game-state', { state: next === 'paused' ? { ...state, phase: 'paused' } : state ?? idle });
+    if (!disposed && state === before && next === 'results') {
       finish();
     }
   }
@@ -371,6 +378,7 @@ export function create({ container, params = {}, element } = {}) {
     // Only an existing match can have voices left to silence.
     if (state !== null) sound.stop();
     manualBlocked = false;
+    announce('');
     state = newMatch(rulesFor(current));
     resultEmitted = false;
     trail = [];
@@ -400,6 +408,7 @@ export function create({ container, params = {}, element } = {}) {
     if (disposed) {
       return;
     }
+    if (!state || state.phase === 'results') return;
     manualBlocked = !manualBlocked;
     reconcile();
   }
@@ -431,35 +440,21 @@ export function create({ container, params = {}, element } = {}) {
     }
   }
 
-  function onAction(event) {
-    const button = event.currentTarget;
-    const action = button && button.dataset ? button.dataset.action : undefined;
-    if (action === 'serve' || action === 'pause' || action === 'sound') {
-      handleAction(action);
-    } else if (HOOK_BUTTONS[action]) {
-      input.queueTap(HOOK_BUTTONS[action][0], HOOK_BUTTONS[action][1]);
-    }
-  }
-
   for (const select of selects) {
     select.addEventListener('change', onMenu);
-  }
-  for (const button of actionButtons) {
-    button.addEventListener('click', onAction);
   }
   window.addEventListener('blur', onBlur);
   syncMenus();
   reflect();
-  view.resize();
+  resize();
+  transition();
 
   function resize() {
     if (disposed) {
       return;
     }
     view.resize();
-    if (state !== null) {
-      draw();
-    }
+    draw();
   }
 
   /** The host pause: raises the host block and lets reconcile hold play. */
@@ -511,6 +506,9 @@ export function create({ container, params = {}, element } = {}) {
     reflect();
     if (reset) {
       state = null;
+      idle = idleCourt(rulesFor(current));
+      manualBlocked = false;
+      announce('');
       trail = [];
       catchStamp = null;
       resultEmitted = false;
@@ -518,6 +516,7 @@ export function create({ container, params = {}, element } = {}) {
       sound.stop();
       resetClock();
       cancelLoop();
+      draw();
       transition();
     }
   }
@@ -534,9 +533,6 @@ export function create({ container, params = {}, element } = {}) {
     }
     for (const select of selects) {
       select.removeEventListener('change', onMenu);
-    }
-    for (const button of actionButtons) {
-      button.removeEventListener('click', onAction);
     }
     window.removeEventListener('blur', onBlur);
     input.dispose();

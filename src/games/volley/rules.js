@@ -303,16 +303,14 @@ function tickCountdown(s) {
 }
 
 /**
- * Creates a fresh match state. The opening point is prepared for the left
- * receiver and the countdown owns the first launch.
+ * Stationary opening court shared by the idle view and a fresh match.
  * @param {VolleyParams} params
  * @returns {VolleyState}
  */
-export function newMatch(params) {
-  /** @type {VolleyState} */
-  const state = {
-    phase: 'countdown',
-    countdown: 60,
+export function idleCourt(params) {
+  return {
+    phase: 'idle',
+    countdown: 0,
     params: { ...params },
     scores: [0, 0],
     players: [freshPlayer(), freshPlayer()],
@@ -325,8 +323,11 @@ export function newMatch(params) {
     winner: null,
     receiver: 0,
   };
-  preparePoint(state, 0);
-  return state;
+}
+
+/** Start the opening countdown towards the left receiver. @param {VolleyParams} params */
+export function newMatch(params) {
+  return { ...idleCourt(params), phase: 'countdown', countdown: POINT_COUNTDOWN };
 }
 
 /**
