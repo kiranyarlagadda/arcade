@@ -581,7 +581,9 @@ export function mountView(container) {
         pushed: m.pushed,
         start: performance.now(),
       };
-    } else {
+    } else if (typeof stroke === 'string') {
+      // A committed stroke that cannot glide snaps; a stroke-less render
+      // is the paint hook's repaint and keeps the glide in flight.
       anim = null;
     }
 

@@ -5,6 +5,7 @@ import { createSession } from '../src/games/undertow/session.js';
 import { score } from '../src/audio/cues.js';
 import * as soundEngine from '../src/audio/sound.js';
 import { bindAudio, cueNames } from '../src/games/undertow/audio.js';
+import { create } from '../src/games/undertow/index.js';
 
 it('UNDERTOW-07 transfers the launch hold and restores older directions', () => {
   // A focusable test host and an empty pad: the binder installs the four
@@ -507,6 +508,212 @@ it('UNDERTOW-10 orders shared pulse catch and terminal cues once', () => {
     expect(handle.dispose).toHaveBeenCalledTimes(1);
   } finally {
     mountSpy.mockRestore();
+    element.remove();
+  }
+});
+
+it('UNDERTOW-11 emits one loss after a stationary receipt and blocked storage', () => {
+  // A fake clock and frame pump stand in for the browser: performance.now
+  // reads the stubbed clock, rAF queues each callback by handle and the
+  // test delivers frames itself, so six 100 ms frames credit exactly one
+  // 600 ms tick and a stale callback can be invoked by hand.
+  let clock = 0;
+  let handles = 0;
+  const queue = new Map();
+  const realNow = globalThis.performance.now;
+  const realRaf = globalThis.requestAnimationFrame;
+  const realCancel = globalThis.cancelAnimationFrame;
+  globalThis.performance.now = () => clock;
+  globalThis.requestAnimationFrame = (callback) => {
+    handles += 1;
+    queue.set(handles, callback);
+    return handles;
+  };
+  globalThis.cancelAnimationFrame = (handle) => {
+    queue.delete(handle);
+  };
+  const deliver = () => {
+    const due = [...queue.values()];
+    queue.clear();
+    for (const callback of due) callback(clock);
+  };
+  const advance = (ms) => {
+    clock += ms;
+    deliver();
+  };
+
+  // The host blocks storage outright: every read and write throws, and
+  // the cartridge must fall back to its private memory record starting
+  // from a fresh zero.
+  const getItem = vi.fn(() => {
+    throw new Error('storage blocked');
+  });
+  const setItem = vi.fn(() => {
+    throw new Error('storage blocked');
+  });
+  const storage = { getItem, setItem, removeItem: vi.fn() };
+  const realWindowStorage = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  const realGlobalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+
+  // One fake ResizeObserver stands in for the browser's: the cartridge
+  // owns exactly one, measures the container and disconnects on dispose.
+  let observers = 0;
+  let disconnects = 0;
+  let observedTarget = null;
+  let deliverResize = null;
+  class FakeResizeObserver {
+    constructor(callback) {
+      observers += 1;
+      deliverResize = callback;
+    }
+    observe(target) {
+      observedTarget = target;
+    }
+    disconnect() {
+      disconnects += 1;
+    }
+  }
+  const realObserver = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver');
+  Object.defineProperty(globalThis, 'ResizeObserver', {
+    configurable: true,
+    writable: true,
+    value: FakeResizeObserver,
+  });
+
+  const element = document.createElement('div');
+  element.tabIndex = 0;
+  const container = document.createElement('div');
+  element.append(container);
+  document.body.append(element);
+
+  const states = [];
+  const results = [];
+  element.addEventListener('game-state', (event) => states.push(event.detail.state));
+  element.addEventListener('game-result', (event) => results.push(event.detail));
+
+  const key = (type, code, repeat = false) => {
+    element.dispatchEvent(
+      new KeyboardEvent(type, { code, repeat, bubbles: true, cancelable: true }),
+    );
+  };
+  const bankText = () => container.querySelector('.undertow-bank').textContent;
+
+  // happy-dom ships no canvas backend: a null 2d context keeps the
+  // view's paint deterministic while this gate drives events.
+  const contextSpy = vi
+    .spyOn(HTMLCanvasElement.prototype, 'getContext')
+    .mockReturnValue(null);
+
+  try {
+    // Focus the host before any stroke: the binder reads keys on the
+    // focused host only.
+    element.focus();
+
+    const game = create({ container, params: { sound: false }, element });
+
+    // The mount announces itself idle before anything else happens, and
+    // the cartridge observes the container through its one observer.
+    expect(states).toEqual(['idle']);
+    expect(observers).toBe(1);
+    expect(observedTarget).toBe(container);
+
+    // DDDUUULU with real key edges: every stroke is a keydown/keyup pair
+    // followed by six 100 ms frames, so the eight strokes commit eight
+    // ticks and the eighth lands the first haul through the slit.
+    const stroke = (code) => {
+      key('keydown', code);
+      key('keyup', code);
+      for (let i = 0; i < 6; i += 1) advance(100);
+    };
+    for (const code of [
+      'ArrowDown',
+      'ArrowDown',
+      'ArrowDown',
+      'ArrowUp',
+      'ArrowUp',
+      'ArrowUp',
+      'ArrowLeft',
+      'ArrowUp',
+    ]) {
+      stroke(code);
+    }
+    expect(states).toEqual(['idle', 'running', 'idle']);
+    expect(bankText()).toBe('Bank 128');
+
+    // The receipt stays up: twenty repeated Down keydowns while held and
+    // a resize through the observer leave the haul and the status alone.
+    for (let i = 0; i < 20; i += 1) key('keydown', 'ArrowDown', true);
+    deliverResize([{ contentRect: { width: 320, height: 213 } }]);
+    expect(states).toEqual(['idle', 'running', 'idle']);
+    expect(bankText()).toBe('Bank 128');
+
+    // A fresh Down tap launches the second dive from the receipt; with no
+    // further input the diver waits below the slit and drowns on tick 29,
+    // the Mirror tank exactly empty, and the expedition reports once.
+    key('keydown', 'ArrowDown');
+    key('keyup', 'ArrowDown');
+    for (let i = 0; i < 29 * 6; i += 1) advance(100);
+    expect(states).toEqual(['idle', 'running', 'idle', 'running', 'results']);
+    expect(results).toEqual([
+      {
+        name: 'undertow',
+        mode: 'expedition',
+        stats: { score: 128, landed: 2, returns: 1, outcome: 'lost' },
+        best: 128,
+      },
+    ]);
+    expect(getItem).toHaveBeenCalled();
+    expect(setItem).toHaveBeenCalled();
+
+    // Resuming the finished expedition and resizing again cannot repeat
+    // the result.
+    game.resume();
+    deliverResize([{ contentRect: { width: 320, height: 213 } }]);
+    expect(states).toEqual(['idle', 'running', 'idle', 'running', 'results']);
+    expect(results).toHaveLength(1);
+
+    // A native button owns its keys: an Enter that lands on the pad is
+    // not a host shortcut, so the finished expedition stays finished.
+    const padButton = element.querySelector('button[data-dir="D"]');
+    padButton.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Enter', bubbles: true, cancelable: true }),
+    );
+    expect(states).toHaveLength(5);
+
+    // Replay returns to the deck with the bank emptied and the replay
+    // control tucked away until the next ending.
+    const replay = element.querySelector('.undertow-replay');
+    expect(replay.hidden).toBe(false);
+    replay.click();
+    expect(states).toEqual(['idle', 'running', 'idle', 'running', 'results', 'idle']);
+    expect(bankText()).toBe('Bank 0');
+    expect(replay.hidden).toBe(true);
+
+    // Double dispose retires every owned node and the one observer, and
+    // the second call is inert.
+    game.dispose();
+    game.dispose();
+    expect(container.children.length).toBe(0);
+    expect(element.querySelectorAll('button').length).toBe(0);
+    expect(
+      [...document.head.querySelectorAll('style')].filter((s) =>
+        s.textContent.includes('undertow'),
+      ).length,
+    ).toBe(0);
+    expect(disconnects).toBe(1);
+  } finally {
+    contextSpy.mockRestore();
+    globalThis.performance.now = realNow;
+    globalThis.requestAnimationFrame = realRaf;
+    globalThis.cancelAnimationFrame = realCancel;
+    if (realWindowStorage) Object.defineProperty(window, 'localStorage', realWindowStorage);
+    else delete window.localStorage;
+    if (realGlobalStorage) Object.defineProperty(globalThis, 'localStorage', realGlobalStorage);
+    else delete globalThis.localStorage;
+    if (realObserver) Object.defineProperty(globalThis, 'ResizeObserver', realObserver);
+    else delete globalThis.ResizeObserver;
     element.remove();
   }
 });

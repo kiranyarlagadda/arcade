@@ -3,8 +3,11 @@
  * composes the mounted view, the physical input, the wet-record session
  * and the shared-cue audio adapter: every committed change renders the
  * view with its stroke, plays the cues that stroke earned, reports the
- * status to the host, and the lifecycle controls forward to the shared
- * engine. Dispose is idempotent and retires every owned resource.
+ * status to the host and tucks the replay control away until the next
+ * ending. The best record stays private to this module behind a guarded
+ * store, one ending reports its result exactly once, and the lifecycle
+ * controls keep host suspension separate from the manual pause. Dispose
+ * is idempotent and retires every owned resource.
  */
 
 import { bindAudio } from './audio.js';
@@ -28,13 +31,51 @@ const BEST_KEY = 'arcade.undertow.best.v1';
 /** The memory fallback for hosts that block storage. */
 let fallbackBest = 0;
 
+/** Scoped styling for the cartridge's own speaker and replay controls. */
+const CONTROLS_CSS = `
+.undertow-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.undertow-control {
+  font: inherit;
+  font-weight: 700;
+  color: #eef1f8;
+  background: #102940;
+  border: 2px solid #5eead4;
+  border-radius: 8px;
+  padding: 6px 12px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.undertow-control:active {
+  background: #04050a;
+  border-color: #ffb454;
+}
+.undertow-control:focus-visible {
+  outline: 2px solid #ffb454;
+  outline-offset: 2px;
+}
+.undertow-speaker[aria-pressed='true'] {
+  color: #ffb454;
+  border-color: #ffb454;
+}
+`;
+
+let styleEl = null;
+let styleRefs = 0;
+
 /**
  * Creates one game instance inside the host element. The shared engine
  * is mounted once per instance from the params' sound flag; the session's
- * publish hook drives the view, the cue adapter and the host events, and
- * the returned controls separate host suspension from the manual pause.
+ * publish hook drives the view, the cue adapter, the replay control and
+ * the host events, and the returned controls separate host suspension
+ * from the manual pause. setParams applies the sound boolean without
+ * relaunching.
  * @param {{ container: HTMLElement, params: { sound: boolean }, element: HTMLElement }} host
- * @returns {{ resize: (w: number, h: number) => void, pause: () => void, resume: () => void, restart: () => void, dispose: () => void }}
+ * @returns {{ resize: (w: number, h: number) => void, pause: () => void, resume: () => void, restart: () => void, setParams: (next: { sound?: boolean }) => void, dispose: () => void }}
  */
 export function create({ container, params, element }) {
   const view = mountView(container);
@@ -72,11 +113,63 @@ export function create({ container, params, element }) {
     }
   };
 
+  // The cartridge's own controls: a speaker toggle that is always
+  // reachable and a replay button that only the results screen shows.
+  styleRefs += 1;
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.textContent = CONTROLS_CSS;
+    document.head.append(styleEl);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'undertow-actions';
+
+  const speaker = document.createElement('button');
+  speaker.type = 'button';
+  speaker.className = 'undertow-control undertow-speaker';
+  speaker.setAttribute('aria-label', 'Sound');
+  speaker.textContent = 'Sound';
+
+  const replay = document.createElement('button');
+  replay.type = 'button';
+  replay.className = 'undertow-control undertow-replay';
+  replay.textContent = 'Replay';
+  replay.hidden = true;
+
+  actions.append(speaker, replay);
+  view.controls.append(actions);
+
+  /** Reflects the sound state on the cartridge and its speaker. */
+  const reflectSound = () => {
+    element.setAttribute('data-sound', soundOn ? 'true' : 'false');
+    speaker.setAttribute('aria-pressed', soundOn ? 'true' : 'false');
+  };
+  reflectSound();
+
+  /**
+   * Applies the sound boolean immediately, without relaunching.
+   * @param {boolean} on
+   */
+  const applySound = (on) => {
+    soundOn = on;
+    audio.setEnabled(on);
+    reflectSound();
+  };
+
+  /** Toggles the sound and unlocks from the same enabling gesture. */
+  const toggleSound = () => {
+    const next = !soundOn;
+    applySound(next);
+    if (next) audio.unlock();
+  };
+
   /**
    * Reports one committed change: the view renders the record with its
-   * stroke, the adapter plays the cues the stroke earned, a status
-   * transition publishes to the host and falls silent on a pause, and
-   * one ending reports its result exactly once.
+   * stroke, the adapter plays the cues the stroke earned, the replay
+   * control waits for an ending, a status transition publishes to the
+   * host and falls silent on a pause, and one ending reports its result
+   * exactly once after the results state.
    * @param {import('./rules.js').State} before
    * @param {import('./rules.js').State} after
    * @param {'idle' | 'running' | 'paused' | 'results'} status
@@ -86,6 +179,7 @@ export function create({ container, params, element }) {
     if (disposed) return;
     view.render(after, stroke);
     audio.transition(before, after);
+    replay.hidden = !(after.phase === 'lost' || after.phase === 'complete');
     if (status !== lastStatus) {
       lastStatus = status;
       element.dispatchEvent(
@@ -95,7 +189,8 @@ export function create({ container, params, element }) {
     }
     if (status === 'results' && !resultSent) {
       resultSent = true;
-      const best = Math.max(readBest(), after.bank);
+      const haul = Number.isFinite(after.bank) && after.bank >= 0 ? after.bank : 0;
+      const best = Math.max(readBest(), haul);
       writeBest(best);
       element.dispatchEvent(
         new CustomEvent('game-result', {
@@ -131,29 +226,41 @@ export function create({ container, params, element }) {
     canSwim: () => session.canSwim(),
   });
 
+  /**
+   * Clears the expedition and the manual pause back to the deck, silences
+   * any tail and lets the next ending report again.
+   */
   const restart = () => {
     if (disposed) return;
     resultSent = false;
+    audio.stop();
     session.restart();
   };
 
+  speaker.addEventListener('click', () => {
+    if (disposed) return;
+    toggleSound();
+  });
+  replay.addEventListener('click', () => {
+    if (disposed) return;
+    restart();
+  });
+
   /**
-   * P or Pause toggles the manual freeze, M toggles the sound and an
-   * enabling toggle unlocks from the same gesture, and Enter from a
-   * finished expedition resets to the deck — never while a pad button
-   * owns the native activation.
+   * P or Pause toggles the manual freeze, M or the speaker toggles the
+   * sound and an enabling toggle unlocks from the same gesture, and
+   * Enter or Replay from a finished expedition resets to the deck —
+   * never while a native button owns the keyboard.
    * @param {KeyboardEvent} event
    */
   const onKey = (event) => {
     if (disposed || event.repeat) return;
+    if (event.target instanceof Element && event.target.closest('button')) return;
     if (event.code === 'KeyP' || event.code === 'Pause') {
       session.togglePause();
     } else if (event.code === 'KeyM') {
-      soundOn = !soundOn;
-      audio.setEnabled(soundOn);
-      if (soundOn) audio.unlock();
+      toggleSound();
     } else if (event.code === 'Enter' || event.code === 'NumpadEnter') {
-      if (event.target instanceof Element && event.target.closest('button')) return;
       const { phase } = session.getState();
       if (phase === 'lost' || phase === 'complete') restart();
     }
@@ -173,7 +280,7 @@ export function create({ container, params, element }) {
   const fit = (w, h) => {
     if (!disposed) view.resize(w, h, globalThis.devicePixelRatio ?? 1);
   };
-  const rect = element.getBoundingClientRect();
+  const rect = container.getBoundingClientRect();
   fit(rect.width, rect.height);
 
   /**
@@ -190,13 +297,29 @@ export function create({ container, params, element }) {
     input.dispose();
     view.dispose();
     audio.dispose();
+    styleRefs -= 1;
+    if (styleRefs <= 0 && styleEl) {
+      styleEl.remove();
+      styleEl = null;
+    }
   };
+
+  // The mount announces itself idle before any control can act; only
+  // later status changes publish again.
+  lastStatus = 'idle';
+  element.dispatchEvent(
+    new CustomEvent('game-state', { detail: { state: 'idle' }, bubbles: true, composed: true }),
+  );
 
   return {
     resize: fit,
     pause: () => session.pause(),
     resume: () => session.resume(),
     restart,
+    setParams: (next) => {
+      if (disposed) return;
+      applySound(Boolean(next && next.sound));
+    },
     dispose,
   };
 }
