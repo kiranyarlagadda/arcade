@@ -192,7 +192,9 @@ it('marks sockets, points, lamps and engines from the yard', () => {
   expect(root.querySelector('[data-block="1"]').hasAttribute('data-id')).toBe(false);
   expect(root.querySelector('[data-block="2"]').getAttribute('data-id')).toBe('2');
   expect(root.querySelector('[data-block="3"]').getAttribute('data-id')).toBe('1');
-  expect(root.querySelector('[data-block="0"]').getAttribute('data-blocked')).toBe('true');
+  // Gate can move. B must wait even though C will exit on this step.
+  expect([...root.querySelectorAll('[data-blocked]')].map(x => x.dataset.blocked))
+    .toEqual(['false', 'false', 'true', 'false']);
   expect(root.querySelector('[data-block="1"]').getAttribute('data-blocked')).toBe('false');
 
   expect(root.querySelector('[data-point="A"]').textContent).toBe('OUT');
@@ -1032,6 +1034,20 @@ it('plays each committed siding once and mutes without resetting', () => {
     tap('start');
     expect(seen.at(-1)).toBe('running');
     expect(deliver(0)).toBe(true);
+
+    // Clicks must obey the same pause gates as keys, including audio.
+    for (const manual of [true, false]) {
+      if (manual) tap('pause');
+      else game.pause();
+      tap('A');
+      tap('dispatch');
+      expect(plays()).toEqual([]);
+      expect(point('A')).toBe('LOOP');
+      expect(host.querySelector('[data-action="dispatch"]').getAttribute('aria-pressed')).toBe('false');
+      if (manual) tap('pause');
+      else game.resume();
+      expect(deliver(0)).toBe(true);
+    }
 
     // ---- Tick 0: the request arms and nothing sounds yet.
     dispatch();
@@ -1918,4 +1934,33 @@ it('loads switchyard lazily and releases every resource on removal', async () =>
     restore();
     reducedMotion = false;
   }
+});
+it('shows a blocked request until admission or cancellation', () => {
+  const panel = createPanel(document.createElement('div'));
+  const button = panel.root.querySelector('[data-action="dispatch"]');
+  let yard = command(initial('dusk'), 'dispatch');
+  for (let i = 0; i < 4; i++) yard = step(yard);
+  yard = step(command(yard, 'dispatch'));
+  for (const state of [yard, command(yard, 'dispatch'), step(yard)]) {
+    panel.render(state, 'running', 2000, false);
+    expect(button.getAttribute('aria-pressed')).toBe(String(state.pending));
+  }
+  panel.dispose();
+});
+
+it('punches delivered tickets and only advises LOOP for approaching traffic', () => {
+  const panel = createPanel(document.createElement('div'));
+  const hint = panel.root.querySelector('[data-hint]');
+  const render = (s, phase = 'running') => panel.render(s, phase, 2000, false);
+  const end = { ...initial('dusk'), tick: 18, blocks: [null, 8, null, 7],
+    outMask: 5, delivered: 6, launched: 8 };
+  render(end);
+  expect(hint.textContent).toContain('C→exit');
+  expect(panel.root.querySelectorAll('.sw-engine-window')).toHaveLength(4);
+  render(step(end), 'results');
+  expect(hint.textContent).toBe('');
+  expect(panel.root.querySelector('[data-punched]').textContent).toContain('8');
+  render({ ...end, outMask: 1, blocks: [null, 7, null, null] });
+  expect(hint.textContent).toBe('Leave A on LOOP for C');
+  panel.dispose();
 });

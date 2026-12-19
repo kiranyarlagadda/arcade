@@ -43,28 +43,32 @@ const OUTCOME_TEXT = Object.freeze({
 });
 
 const MOUNT_CSS = `
+/* A tall minimum height must not force the demo grid wider via 3:2. */
+arcade-game:has(> .switchyard-mount) {
+  aspect-ratio: auto;
+  min-width: 0;
+}
 .switchyard-mount {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
   box-sizing: border-box;
-  padding: 12px;
+  padding: 8px;
+  font: 600 14px/1.2 system-ui, sans-serif;
   border-radius: 12px;
   background: #101827;
 }
 .switchyard-bar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid #718399;
+  gap: 6px;
   border-radius: 8px;
   background: #101827;
 }
 .switchyard-start {
   min-height: 44px;
   min-width: 44px;
-  padding: 8px 18px;
+  padding: 6px 12px;
   border: 1px solid #FFBB52;
   border-radius: 8px;
   background: #FFBB52;
@@ -80,7 +84,7 @@ const MOUNT_CSS = `
 .switchyard-sound {
   min-height: 44px;
   min-width: 44px;
-  padding: 8px 14px;
+  padding: 6px 12px;
   border: 1px solid #718399;
   border-radius: 8px;
   background: #101827;
@@ -223,7 +227,8 @@ export function create({ container, params = {}, element } = {}) {
   live.setAttribute('aria-live', 'polite');
   root.append(style, bar);
   container.append(root);
-  const panel = createPanel(root);
+  const panel = createPanel(root, container);
+  bar.append(panel.root.querySelector('[data-punched]'));
   root.append(live);
   const pauseTap = panel.root.querySelector('[data-action="pause"]');
 
@@ -448,7 +453,7 @@ export function create({ container, params = {}, element } = {}) {
   }
 
   function act(action) {
-    if (disposed || (phase !== 'running' && phase !== 'paused')) {
+    if (disposed || phase !== 'running') {
       return;
     }
     const before = yard;

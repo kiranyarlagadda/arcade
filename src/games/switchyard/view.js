@@ -12,7 +12,7 @@ const BLOCK_NAMES = ['Gate', 'A', 'B', 'C'];
 const POINT_NAMES = [null, 'A', 'B', 'C'];
 const SHAPE_NAMES = { 1: 'circle', 2: 'triangle', 3: 'square' };
 const COMPACT_WIDTH = 560;
-const COMPACT_HOST_HEIGHT = '640px';
+const COMPACT_HEIGHT = 596;
 const SLIDE_MS = 180;
 
 // The painted half of the spoken outcome line: the same four endings the
@@ -24,15 +24,14 @@ const OUTCOME_HEADLINE = Object.freeze({
   timeout: 'Dawn arrived with tickets still running.',
 });
 
-// Board geometry inside the 640x480 viewBox: Gate left, A top, B right,
-// C bottom around the central clock.
-const CENTER = { x: 320, y: 240 };
-const RING = 46;
+// A tight viewBox keeps the type readable even on the narrow panel.
+const CENTER = { x: 180, y: 140 };
+const RING = 39;
 const POSITION = [
-  { x: 110, y: 240 },
-  { x: 320, y: 90 },
-  { x: 530, y: 240 },
-  { x: 320, y: 390 },
+  { x: 45, y: 140 },
+  { x: 180, y: 44 },
+  { x: 315, y: 140 },
+  { x: 180, y: 236 },
 ];
 
 let panelCount = 0;
@@ -47,9 +46,10 @@ const SCOPED_CSS = `
   --sw-danger: #FF776E;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
+  flex: 1;
+  min-height: 0;
   box-sizing: border-box;
-  padding: 12px;
   border-radius: 12px;
   background: var(--sw-ink);
   color: var(--sw-label);
@@ -62,10 +62,11 @@ const SCOPED_CSS = `
 }
 .sw-strip {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
-  padding: 8px 10px;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 8px;
+  background: #182436;
   border: 1px solid var(--sw-rail);
   border-radius: 8px;
 }
@@ -73,11 +74,11 @@ const SCOPED_CSS = `
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 64px;
+  min-width: 0;
 }
 .sw-stat-label {
   font-size: 11px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
   color: var(--sw-rail);
 }
@@ -89,22 +90,19 @@ const SCOPED_CSS = `
 .sw-lamp-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
 }
 .sw-lamp {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   border: 1px solid var(--sw-rail);
   background: transparent;
 }
-.sw-lamp[data-lamp="error"][data-lit="true"] {
+.sw-lamp[data-lamp="error"][data-lit="true"],
+.sw-lamp[data-lamp="jam"][data-lit="true"] {
   background: var(--sw-danger);
   border-color: var(--sw-danger);
-}
-.sw-lamp[data-lamp="jam"][data-lit="true"] {
-  background: var(--sw-path);
-  border-color: var(--sw-path);
 }
 .sw-lamp[data-lamp="sound"][data-lit="true"] {
   background: var(--sw-delivered);
@@ -112,28 +110,30 @@ const SCOPED_CSS = `
 }
 .sw-main {
   display: flex;
-  flex-direction: row;
-  align-items: stretch;
-  gap: 12px;
+  flex: 1;
+  min-height: 0;
+  gap: 6px;
 }
 .sw-root[data-compact="true"] .sw-main {
   flex-direction: column;
 }
 .sw-board {
   display: block;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   width: 100%;
-  height: auto;
+  height: 100%;
+  min-height: 0;
   min-width: 0;
 }
 .sw-side {
   display: flex;
-  flex: 0 0 200px;
+  flex: 0 0 178px;
+  justify-content: center;
   flex-direction: column;
   gap: 8px;
 }
 .sw-root[data-compact="true"] .sw-side {
-  flex: 1 1 auto;
+  flex: none;
 }
 .sw-tickets {
   display: flex;
@@ -146,15 +146,26 @@ const SCOPED_CSS = `
   flex-direction: column;
 }
 .sw-tickets[data-layout="row"] {
-  flex-direction: row;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+.sw-tickets[data-layout="row"] .sw-ticket {
+  justify-content: center;
   flex-wrap: wrap;
+  gap: 2px;
+  padding: 4px 2px;
+}
+.sw-tickets[data-layout="row"] .sw-ticket-fields {
+  width: 100%;
+  text-align: center;
 }
 .sw-ticket {
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 44px;
-  padding: 6px 8px;
+  padding: 4px 6px;
   border: 1px solid var(--sw-rail);
   border-radius: 8px;
   background: rgba(255, 242, 207, 0.06);
@@ -180,8 +191,8 @@ const SCOPED_CSS = `
 }
 .sw-hint {
   margin: 0;
-  min-height: 2.6em;
-  padding: 6px 8px;
+  min-height: 42px;
+  padding: 4px 6px;
   border-left: 3px solid var(--sw-path);
   font-size: 13px;
   line-height: 1.3;
@@ -195,6 +206,7 @@ const SCOPED_CSS = `
   border-radius: 8px;
   background: rgba(255, 242, 207, 0.06);
 }
+.sw-tickets[hidden],
 .sw-results[hidden] {
   display: none;
 }
@@ -209,9 +221,9 @@ const SCOPED_CSS = `
   color: var(--sw-delivered);
 }
 .sw-results-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
   margin: 0;
   padding: 0;
 }
@@ -223,7 +235,7 @@ const SCOPED_CSS = `
 }
 .sw-result-label {
   font-size: 11px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
   color: var(--sw-rail);
 }
@@ -233,15 +245,46 @@ const SCOPED_CSS = `
   font-variant-numeric: tabular-nums;
   color: var(--sw-label);
 }
+.sw-root[data-compact="true"] .sw-results-grid {
+  grid-template-columns: repeat(3, 1fr);
+}
 .sw-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: 1.4fr repeat(4, 1fr);
+  gap: 6px;
+}
+.sw-root[data-compact="true"] .sw-controls {
+  grid-template-columns: repeat(6, 1fr);
+}
+.sw-root[data-compact="true"] .sw-btn { grid-column: span 2; }
+.sw-root[data-compact="true"] .sw-btn:nth-child(-n+2) { grid-column: span 3; }
+.sw-btn-primary[aria-pressed="true"] {
+  background: var(--sw-delivered);
+  border-color: var(--sw-delivered);
+  box-shadow: inset 0 0 0 3px var(--sw-ink);
+}
+.sw-punched {
+  margin-left: auto;
+  color: #101827;
+  background: #71E3CA;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.sw-punched::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: #101827;
 }
 .sw-btn {
   min-height: 44px;
   min-width: 44px;
-  padding: 8px 14px;
+  padding: 6px 2px;
   border: 1px solid var(--sw-rail);
   border-radius: 8px;
   background: var(--sw-rail);
@@ -261,8 +304,8 @@ const SCOPED_CSS = `
 .sw-route {
   fill: none;
   stroke: var(--sw-rail);
-  stroke-width: 4;
-  stroke-dasharray: 2 10;
+  stroke-width: 2.5;
+  stroke-dasharray: 2 6;
   stroke-linecap: round;
 }
 .sw-route[data-selected="true"] {
@@ -283,7 +326,7 @@ const SCOPED_CSS = `
 }
 .sw-socket-ring {
   fill: rgba(113, 131, 153, 0.12);
-  stroke: var(--sw-rail);
+  stroke: #D6AD67;
   stroke-width: 3;
 }
 .sw-socket[data-active="true"] .sw-socket-ring {
@@ -296,9 +339,10 @@ const SCOPED_CSS = `
   font-weight: 700;
 }
 .sw-point-label {
-  fill: var(--sw-rail);
-  font-size: 11px;
-  letter-spacing: 0.08em;
+  fill: var(--sw-label);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.02em;
 }
 .sw-engine-shape {
   fill: var(--sw-label);
@@ -306,8 +350,8 @@ const SCOPED_CSS = `
   stroke-width: 2;
 }
 .sw-engine-id {
-  fill: var(--sw-label);
-  font-size: 13px;
+  fill: var(--sw-ink);
+  font-size: 16px;
   font-weight: 700;
 }
 .sw-clock-face {
@@ -317,7 +361,7 @@ const SCOPED_CSS = `
 }
 .sw-clock-hand {
   stroke: var(--sw-path);
-  stroke-width: 4;
+  stroke-width: 2.5;
   stroke-linecap: round;
 }
 .sw-clock-readout {
@@ -397,14 +441,21 @@ function engineMarker(id, dest) {
   const marker = svgEl('g', { class: 'sw-engine' });
   marker.setAttribute('data-engine', String(id));
   marker.setAttribute('data-shape', SHAPE_NAMES[dest]);
-  if (dest === 1) {
-    marker.append(svgEl('circle', { class: 'sw-engine-shape', r: 10 }));
-  } else if (dest === 2) {
-    marker.append(svgEl('path', { class: 'sw-engine-shape', d: 'M 0 -11 L 10 7 L -10 7 Z' }));
-  } else {
-    marker.append(svgEl('rect', { class: 'sw-engine-shape', x: -9, y: -9, width: 18, height: 18 }));
+  marker.append(svgEl('rect', { x: -31, y: -12, width: 62, height: 24, rx: 7, fill: 'var(--sw-path)' }));
+  for (const x of [-27, -19]) {
+    marker.append(svgEl('rect', { class: 'sw-engine-window', x, y: -6, width: 6, height: 10,
+      rx: 1, fill: 'var(--sw-ink)' }));
   }
-  marker.append(svgEl('text', { class: 'sw-engine-id', y: 26, 'text-anchor': 'middle' }, String(id)));
+  const badge = svgEl('g', { transform: 'translate(19 0) scale(.82)' });
+  marker.append(badge);
+  if (dest === 1) {
+    badge.append(svgEl('circle', { class: 'sw-engine-shape', r: 10 }));
+  } else if (dest === 2) {
+    badge.append(svgEl('path', { class: 'sw-engine-shape', d: 'M 0 -11 L 10 7 L -10 7 Z' }));
+  } else {
+    badge.append(svgEl('rect', { class: 'sw-engine-shape', x: -9, y: -9, width: 18, height: 18 }));
+  }
+  marker.append(svgEl('text', { class: 'sw-engine-id', x: -2, y: 6, 'text-anchor': 'middle' }, String(id)));
   return marker;
 }
 
@@ -423,6 +474,7 @@ function leadBlock(state) {
  * Build one switchyard panel inside `container`.
  *
  * @param {HTMLElement} container
+ * @param {HTMLElement} [host] Outer element that owns the frame dimensions.
  * @returns {{
  *   root: HTMLElement,
  *   render: (state: object, phase: string, remainingMs: number, soundOn: boolean, report?: object|null) => void,
@@ -430,8 +482,9 @@ function leadBlock(state) {
  *   dispose: () => void,
  * }}
  */
-export function createPanel(container) {
-  const hostMinHeight = container.style.minHeight;
+export function createPanel(container, host = container) {
+  const hostMinHeight = host.style.minHeight;
+  const mountHeight = container.style.height;
   const markerId = `sw-arrow-${(panelCount += 1)}`;
 
   const root = htmlEl('div', 'sw-root');
@@ -480,7 +533,7 @@ export function createPanel(container) {
 
   // --- Board ------------------------------------------------------------
   const board = svgEl('svg', {
-    viewBox: '0 0 640 480',
+    viewBox: '0 0 360 280',
     class: 'sw-board',
     'aria-hidden': 'true',
   });
@@ -528,9 +581,9 @@ export function createPanel(container) {
     socket.setAttribute('data-blocked', 'false');
     socket.setAttribute('data-active', 'false');
     socket.append(svgEl('circle', { class: 'sw-socket-ring', cx: pos.x, cy: pos.y, r: RING }));
-    const dirIn = unit(POSITION[(i + 3) % 4], pos);
-    const nose = { x: pos.x - dirIn.x * RING, y: pos.y - dirIn.y * RING };
-    const perp = { x: -dirIn.y, y: dirIn.x };
+    const forward = unit(pos, POSITION[(i + 1) % 4]);
+    const nose = { x: pos.x + forward.x * RING, y: pos.y + forward.y * RING };
+    const perp = { x: -forward.y, y: forward.x };
     socket.append(
       svgEl('line', {
         class: 'sw-stopbar',
@@ -541,12 +594,12 @@ export function createPanel(container) {
       }),
     );
     socket.append(
-      svgEl('text', { class: 'sw-block-label', x: pos.x, y: pos.y - 18, 'text-anchor': 'middle' }, BLOCK_NAMES[i]),
+      svgEl('text', { class: 'sw-block-label', x: pos.x, y: pos.y - 17, 'text-anchor': 'middle' }, BLOCK_NAMES[i]),
     );
     if (POINT_NAMES[i]) {
       const point = svgEl(
         'text',
-        { class: 'sw-point-label', x: pos.x, y: pos.y + 28, 'text-anchor': 'middle' },
+        { class: 'sw-point-label', x: pos.x, y: pos.y + 29, 'text-anchor': 'middle' },
         'LOOP',
       );
       point.setAttribute('data-point', POINT_NAMES[i]);
@@ -562,7 +615,7 @@ export function createPanel(container) {
   board.append(engineGroup);
 
   const clockGroup = svgEl('g', { class: 'sw-clock' });
-  clockGroup.append(svgEl('circle', { class: 'sw-clock-face', cx: CENTER.x, cy: CENTER.y, r: 58 }));
+  clockGroup.append(svgEl('circle', { class: 'sw-clock-face', cx: CENTER.x, cy: CENTER.y, r: 43 }));
   const readout = svgEl('text', {
     class: 'sw-clock-readout',
     x: CENTER.x,
@@ -570,6 +623,9 @@ export function createPanel(container) {
     'text-anchor': 'middle',
   });
   readout.setAttribute('data-clock', 'readout');
+  const seconds = svgEl('tspan', { x: CENTER.x, y: CENTER.y - 2 });
+  const suffix = svgEl('tspan', { x: CENTER.x, y: CENTER.y + 15, 'font-size': 13 });
+  readout.append(seconds, suffix);
   clockGroup.append(readout);
   board.append(clockGroup);
 
@@ -581,7 +637,7 @@ export function createPanel(container) {
         x1: CENTER.x,
         y1: CENTER.y,
         x2: CENTER.x,
-        y2: CENTER.y - 44,
+        y2: CENTER.y - 34,
       });
       sweepEl.setAttribute('data-clock', 'sweep');
       clockGroup.append(sweepEl);
@@ -634,12 +690,15 @@ export function createPanel(container) {
   resultsBand.append(outcomeTitle, resultGrid);
   side.append(ticketList, hint, resultsBand);
   main.append(side);
-  root.append(strip, main);
+  const punched = htmlEl('span', 'sw-punched');
+  punched.dataset.punched = '';
+  root.append(punched, strip, main);
 
   const controls = htmlEl('div', 'sw-controls');
   const dispatchButton = htmlEl('button', 'sw-btn sw-btn-primary', 'Dispatch');
   dispatchButton.type = 'button';
   dispatchButton.dataset.action = 'dispatch';
+  dispatchButton.setAttribute('aria-label', 'Dispatch');
   const pauseButton = htmlEl('button', 'sw-btn', 'Pause');
   pauseButton.type = 'button';
   pauseButton.dataset.action = 'pause';
@@ -658,14 +717,19 @@ export function createPanel(container) {
   root.append(controls);
 
   const engineEls = new Map();
+  let ticketMode;
+  let ticketOffset;
   let compact = false;
 
   function applyLayout() {
-    const width = container.clientWidth || 0;
+    const width = host.clientWidth || 0;
     compact = width < COMPACT_WIDTH;
     root.dataset.compact = String(compact);
     ticketList.dataset.layout = compact ? 'row' : 'column';
-    container.style.minHeight = compact ? COMPACT_HOST_HEIGHT : hostMinHeight;
+    // The real host owns the 3:2 aspect ratio and clips its children.
+    // Give it room for two action rows on narrow screens.
+    host.style.minHeight = compact ? (COMPACT_HEIGHT + 2) + 'px' : hostMinHeight;
+    container.style.height = (compact ? COMPACT_HEIGHT : Math.floor(width * 2 / 3)) + 'px';
   }
 
   function prefersReducedMotion() {
@@ -675,17 +739,33 @@ export function createPanel(container) {
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   }
 
-  // The hint line: the open-A script first, then the lead train's traced
-  // return lap with its earliest exit projection.
   function hintText(state, sheet) {
-    if (state.delivered >= 1 && (state.outMask & 1) !== 0) {
-      return 'Leave A on LOOP for C';
+    // Warn first about a train facing an open wrong siding, then
+    // about the train approaching A (or the next ticket in an empty yard).
+    for (let i = 1; i <= 3; i++) {
+      if (state.blocks[i] === null) continue;
+      const train = sheet.tickets[state.blocks[i] - 1];
+      if (train.dest !== i && (state.outMask & (1 << (i - 1)))) {
+        return `Leave ${BLOCK_NAMES[i]} on LOOP for ${BLOCK_NAMES[train.dest]}`;
+      }
     }
     const lead = leadBlock(state);
+    const gate = state.blocks[0];
+    const next = lead === null ? sheet.tickets[state.launched] : gate && sheet.tickets[gate - 1];
+    if (state.blocks[1] === null && next && next.dest !== 1 && (state.outMask & 1)) {
+      return `Leave A on LOOP for ${BLOCK_NAMES[next.dest]}`;
+    }
     if (lead === null) {
-      return '';
+      if (!next) return '';
+      if (state.pending) return `Ticket ${next.id} armed for ${BLOCK_NAMES[next.dest]}`;
+      return next.release > state.tick + 1
+        ? `Next release · tick ${next.release}`
+        : `Dispatch ticket ${next.id} for ${BLOCK_NAMES[next.dest]}`;
     }
     const ticket = sheet.tickets[lead.id - 1];
+    if (ticket.dest === lead.index && !(state.outMask & (1 << (lead.index - 1)))) {
+      return `Flip ${BLOCK_NAMES[lead.index]} to OUT for ticket ${lead.id}`;
+    }
     const hops = (ticket.dest - lead.index + 4) % 4;
     const names = [BLOCK_NAMES[lead.index]];
     let blocked = false;
@@ -758,10 +838,10 @@ export function createPanel(container) {
     });
     lampRows.sound[0].dataset.lit = String(Boolean(soundOn));
 
-    ticketList.textContent = '';
-    const upcoming = sheet.tickets.filter((ticket) => ticket.id > state.launched).slice(0, 3);
-    for (const ticket of upcoming) {
-      ticketList.append(ticketCard(ticket));
+    if (ticketMode !== state.mode || ticketOffset !== state.launched) {
+      ticketMode = state.mode;
+      ticketOffset = state.launched;
+      ticketList.replaceChildren(...sheet.tickets.slice(ticketOffset, ticketOffset + 3).map(ticketCard));
     }
 
     const lead = leadBlock(state);
@@ -772,7 +852,9 @@ export function createPanel(container) {
       } else {
         socket.setAttribute('data-id', String(id));
       }
-      socket.setAttribute('data-blocked', String(id !== null));
+      const exiting = i > 0 && (state.outMask & (1 << (i - 1))) !== 0;
+      const blocked = id !== null && !exiting && state.blocks[(i + 1) % 4] !== null;
+      socket.setAttribute('data-blocked', String(blocked));
       socket.setAttribute('data-active', String(lead !== null && lead.index === i));
       if (pointLabels[i] !== undefined) {
         pointLabels[i].textContent = (state.outMask & (1 << (i - 1))) !== 0 ? 'OUT' : 'LOOP';
@@ -792,7 +874,16 @@ export function createPanel(container) {
     });
 
     syncEngines(state, sheet, reduced);
-    hint.textContent = hintText(state, sheet);
+    const results = phase === 'results';
+    hint.hidden = results;
+    ticketList.hidden = results;
+    hint.textContent = results ? '' : hintText(state, sheet);
+    if (dispatchButton.getAttribute('aria-pressed') !== String(state.pending)) {
+      dispatchButton.setAttribute('aria-pressed', String(state.pending));
+      dispatchButton.textContent = state.pending ? 'Dispatch · armed' : 'Dispatch';
+    }
+    punched.hidden = state.delivered === 0;
+    punched.textContent = `${state.delivered} delivered`;
 
     // The band only ever paints a snapshot it was handed: a run without
     // one leaves it out of the layout entirely.
@@ -812,9 +903,11 @@ export function createPanel(container) {
 
     if (reduced) {
       dropSweep();
-      readout.textContent = `${(remainingMs / 1000).toFixed(1)}s remaining`;
+      seconds.textContent = `${(remainingMs / 1000).toFixed(1)}s`;
+      suffix.textContent = ' remaining';
     } else {
-      readout.textContent = '';
+      seconds.textContent = '';
+      suffix.textContent = '';
       const sweep = ensureSweep();
       const elapsed = Math.min(1, Math.max(0, 1 - remainingMs / sheet.ms));
       sweep.setAttribute('transform', `rotate(${elapsed * 360} ${CENTER.x} ${CENTER.y})`);
@@ -831,7 +924,8 @@ export function createPanel(container) {
     }
     disposed = true;
     root.remove();
-    container.style.minHeight = hostMinHeight;
+    host.style.minHeight = hostMinHeight;
+    container.style.height = mountHeight;
   }
 
   return {
