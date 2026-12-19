@@ -1,8 +1,8 @@
 /**
  * Echo Orchard pure rules: the fixed call rows, tempo constants, the
- * round-phase partition, the calibration estimator, attempt ownership
- * and harvest arithmetic. No clocks, DOM, storage or randomness live
- * here.
+ * round-phase partition, the calibration estimator, attempt ownership,
+ * harvest arithmetic and the begin/advance/attempt run progression.
+ * No clocks, DOM, storage or randomness live here.
  *
  * @module games/echo/rules
  */
@@ -203,4 +203,228 @@ export function totals(records) {
     if (r.clean) apples += 1;
   }
   return { ...sum, apples, crown: apples >= 8 };
+}
+
+/**
+ * One immutable run snapshot: the mode and correction in force, the
+ * absolute origin of the current round, the zero-based round, the
+ * phase at the last transition, the arrival-ordered attempts of the
+ * uncommitted round, one summarize record per committed round and the
+ * run stats.
+ *
+ * @typedef {Object} RunSnapshot
+ * @property {'grove'|'dusk'} mode Tempo preset in force.
+ * @property {number} offset Calibration offset in integer ms.
+ * @property {number} origin Absolute milliseconds where the current
+ *   round began; fractional part retained as seeded.
+ * @property {number} round Zero-based round index.
+ * @property {'count'|'call'|'ready'|'answer'|'review'|'results'} phase
+ * @property {readonly (readonly [string, number])[]} attempts
+ * @property {readonly object[]} records One summarize result per
+ *   committed round.
+ * @property {{perfect:number,good:number,wrong:number,missed:number,
+ *   extras:number,score:number,apples:number,crown:boolean}} stats
+ */
+
+/**
+ * Live tally of one still-uncommitted round. Attempts are judged
+ * through the same gates the commit will apply, and an unclaimed note
+ * counts as a missed one only once the corrected elapsed
+ * (elapsed − offset) strictly exceeds its center (12 + i)P plus good
+ * — never before.
+ *
+ * @param {'grove'|'dusk'} mode Tempo preset in force.
+ * @param {number} offset Calibration offset in integer ms.
+ * @param {string} row The round's call row.
+ * @param {readonly (readonly [string, number])[]} attempts
+ * @param {number} elapsed Integer milliseconds since the round origin.
+ * @returns {{perfect:number,good:number,wrong:number,missed:number,
+ *   extras:number}} Counts so far; the score waits for the commit.
+ */
+function liveTally(mode, offset, row, attempts, elapsed) {
+  const tempo = TEMPOS[mode];
+  const judgment = judge(row, attempts, tempo.P, tempo.perfect, tempo.good, offset);
+  let perfect = 0;
+  let good = 0;
+  let wrong = 0;
+  for (const slot of judgment.slots) {
+    if (slot === null) continue;
+    if (slot[2] === 'perfect') perfect += 1;
+    else if (slot[2] === 'good') good += 1;
+    else wrong += 1;
+  }
+  let missed = 0;
+  const corrected = elapsed - offset;
+  for (let i = 0; i < 8; i += 1) {
+    if (
+      row[i] !== '.'
+      && judgment.slots[i] === null
+      && corrected > (12 + i) * tempo.P + tempo.good
+    ) {
+      missed += 1;
+    }
+  }
+  return { perfect, good, wrong, missed, extras: judgment.extras };
+}
+
+/**
+ * Run stats: the committed totals plus the live tally of the current
+ * round only while that round is still uncommitted. Once the round
+ * commits, its record replaces the tally, and past the eighth row the
+ * totals alone stand — results absorb all actions.
+ *
+ * @param {string} mode Tempo preset in force.
+ * @param {number} offset Calibration offset in integer ms.
+ * @param {number} round Zero-based round index.
+ * @param {readonly object[]} records Committed round records.
+ * @param {readonly (readonly [string, number])[]} attempts
+ * @param {number} elapsed Integer milliseconds since the round origin.
+ * @returns {{perfect:number,good:number,wrong:number,missed:number,
+ *   extras:number,score:number,apples:number,crown:boolean}}
+ */
+function runStats(mode, offset, round, records, attempts, elapsed) {
+  const base = totals(records);
+  if (round >= ROWS.length || records.length !== round) return base;
+  const live = liveTally(mode, offset, ROWS[round], attempts, elapsed);
+  return {
+    perfect: base.perfect + live.perfect,
+    good: base.good + live.good,
+    wrong: base.wrong + live.wrong,
+    missed: base.missed + live.missed,
+    extras: base.extras + live.extras,
+    score: base.score,
+    apples: base.apples,
+    crown: base.crown,
+  };
+}
+
+/**
+ * Begin one run at the current instant. `now` is a monotonic absolute
+ * millisecond value and seeds the round-zero origin exactly — the
+ * fractional part is retained, never rounded. The run opens at count
+ * with empty attempts, empty records and the empty totals as stats.
+ *
+ * @param {'grove'|'dusk'} mode Tempo preset name.
+ * @param {number} offset Calibration offset in integer ms.
+ * @param {number} now Monotonic absolute milliseconds.
+ * @returns {RunSnapshot} A fresh snapshot; no shared state.
+ */
+export function begin(mode, offset, now) {
+  return {
+    mode,
+    offset,
+    origin: now,
+    round: 0,
+    phase: 'count',
+    attempts: [],
+    records: [],
+    stats: totals([]),
+  };
+}
+
+/**
+ * Advance one snapshot to `now`, the dispatch clock. Elapsed is
+ * derived once per origin. At elapsed ≥ 20P the uncommitted round
+ * commits through judge and summarize, but only while one record per
+ * earlier round exists, so the phrase commits exactly once; at
+ * elapsed ≥ 22P the roll is ensured first, then the round index
+ * increments, the origin gains exactly 22P and the attempts clear —
+ * or, past the eighth row, the run enters terminal 'results' with the
+ * summed totals. A single call may cross several round boundaries.
+ * Once 'results' is reached the snapshot is fixed; the returned
+ * snapshot is otherwise new, or the same one when nothing moved.
+ *
+ * @param {RunSnapshot} s Current snapshot.
+ * @param {number} now Monotonic absolute milliseconds.
+ * @returns {RunSnapshot}
+ */
+export function advance(s, now) {
+  if (s.phase === 'results') return s;
+  const tempo = TEMPOS[s.mode];
+  const span = 22 * tempo.P;
+  const commit = (round, attempts) => summarize(
+    ROWS[round],
+    judge(ROWS[round], attempts, tempo.P, tempo.perfect, tempo.good, s.offset),
+  );
+  let { origin, round, attempts, records } = s;
+  for (;;) {
+    const elapsed = Math.round(now - origin);
+    if (elapsed >= 20 * tempo.P && records.length === round) {
+      records = records.concat(commit(round, attempts));
+    }
+    if (elapsed >= span) {
+      if (records.length === round) records = records.concat(commit(round, attempts));
+      round += 1;
+      origin += span;
+      attempts = [];
+      if (round >= ROWS.length) {
+        return {
+          mode: s.mode,
+          offset: s.offset,
+          origin,
+          round,
+          phase: 'results',
+          attempts,
+          records,
+          stats: totals(records),
+        };
+      }
+      continue;
+    }
+    const phase = phaseAt(elapsed, tempo.P);
+    if (
+      origin === s.origin
+      && round === s.round
+      && attempts === s.attempts
+      && records === s.records
+      && phase === s.phase
+    ) {
+      return s;
+    }
+    return {
+      mode: s.mode,
+      offset: s.offset,
+      origin,
+      round,
+      phase,
+      attempts,
+      records,
+      stats: runStats(s.mode, s.offset, round, records, attempts, elapsed),
+    };
+  }
+}
+
+/**
+ * Deliver one tap. The snapshot is advanced to the dispatch time
+ * `now` first — dispatch time governs phase closure — and only the
+ * 'ready' and 'answer' phases of an uncommitted round accept, and
+ * only events at or after the current origin whose corrected time
+ * x = eventTime − origin − 12P − offset falls inside −good ≤ x <
+ * 8P − good. The stored elapsed is Math.round(eventTime − origin),
+ * derived once. A pre-close timestamp delivered after review can
+ * never reopen a score, and results absorb all actions.
+ *
+ * @param {RunSnapshot} s Current snapshot.
+ * @param {string} key One of A, S, D or F.
+ * @param {number} eventTime Absolute milliseconds of the tap.
+ * @param {number} now Monotonic absolute milliseconds at dispatch.
+ * @returns {RunSnapshot}
+ */
+export function attempt(s, key, eventTime, now) {
+  if (s.phase === 'results') return s;
+  const t = advance(s, now);
+  if (t.phase !== 'ready' && t.phase !== 'answer') return t;
+  const tempo = TEMPOS[t.mode];
+  if (eventTime < t.origin) return t;
+  const x = eventTime - t.origin - 12 * tempo.P - t.offset;
+  if (x < -tempo.good || x >= 8 * tempo.P - tempo.good) return t;
+  const attempts = t.attempts.concat([[key, Math.round(eventTime - t.origin)]]);
+  return {
+    ...t,
+    attempts,
+    stats: runStats(
+      t.mode, t.offset, t.round, t.records, attempts,
+      Math.round(now - t.origin),
+    ),
+  };
 }

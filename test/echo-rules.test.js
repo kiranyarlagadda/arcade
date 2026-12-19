@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { ROWS, TEMPOS, calibrate, judge, phaseAt, summarize, totals } from '../src/games/echo/rules.js';
+import {
+  ROWS, TEMPOS, advance, attempt, begin, calibrate, judge, phaseAt, summarize, totals,
+} from '../src/games/echo/rules.js';
 
 describe('echo rules', () => {
   it('ECHO-01 partitions both orchards without drift', () => {
@@ -239,5 +241,89 @@ describe('echo rules', () => {
     });
     expect(across.missed).toBe(40);
     expect(across.score).toBe(0);
+  });
+
+  it('ECHO-05 commits each phrase exactly once', () => {
+    // Grove from origin 1000: pulse 20 opens at 13000, pulse 22 at
+    // 14200, and row one's three notes center at 8200, 9400 and
+    // 10600. The run begins at count with empty arrays.
+    let s = begin('grove', 0, 1000);
+    expect(s.mode).toBe('grove');
+    expect(s.offset).toBe(0);
+    expect(s.origin).toBe(1000);
+    expect(s.round).toBe(0);
+    expect(s.phase).toBe('count');
+    expect(s.attempts).toEqual([]);
+    expect(s.records).toEqual([]);
+    expect(s.stats).toEqual({
+      perfect: 0, good: 0, wrong: 0, missed: 0, extras: 0,
+      score: 0, apples: 0, crown: false,
+    });
+
+    // Dispatch the three row-one taps at their event times.
+    s = attempt(s, 'A', 8200, 8200);
+    s = attempt(s, 'S', 9400, 9400);
+    s = attempt(s, 'A', 10600, 10600);
+    expect(s.attempts).toEqual([['A', 7200], ['S', 8400], ['A', 9600]]);
+
+    // The commit lands exactly at pulse 20, once.
+    s = advance(s, 12999);
+    expect(s.records).toEqual([]);
+    s = advance(s, 13000);
+    expect(s.records).toHaveLength(1);
+    expect(s.records[0].score).toBe(400);
+    s = advance(s, 13001);
+    expect(s.records).toHaveLength(1);
+    expect(s.records[0].score).toBe(400);
+
+    // A pre-close timestamp delivered after review reopens nothing.
+    const closed = s;
+    s = attempt(s, 'A', 10600, 13002);
+    expect(s).toEqual(closed);
+
+    // Pulse 22 at 14217 rolls the round: the origin gains exactly
+    // 13200 and round one begins with empty attempts.
+    s = advance(s, 14217);
+    expect(s.round).toBe(1);
+    expect(s.origin).toBe(14200);
+    expect(s.attempts).toEqual([]);
+
+    // A separate run from zero drives every printed note of the grid
+    // dead-center at 600 ms spacing — 3+4+4+5+5+6+6+7 = 40 perfect
+    // hits, eight clean apples and the full 4800.
+    const grid = [
+      [[0, 'A'], [2, 'S'], [4, 'A']],
+      [[0, 'D'], [2, 'D'], [4, 'F'], [6, 'S']],
+      [[0, 'A'], [1, 'S'], [4, 'D'], [6, 'F']],
+      [[0, 'F'], [2, 'D'], [3, 'D'], [5, 'S'], [7, 'A']],
+      [[0, 'S'], [2, 'A'], [4, 'F'], [5, 'D'], [7, 'S']],
+      [[0, 'A'], [1, 'D'], [3, 'S'], [5, 'F'], [6, 'F'], [7, 'A']],
+      [[0, 'F'], [2, 'S'], [3, 'A'], [4, 'D'], [6, 'S'], [7, 'D']],
+      [[0, 'D'], [1, 'S'], [2, 'F'], [3, 'A'], [4, 'A'], [6, 'D'], [7, 'S']],
+    ];
+    let t = begin('grove', 0, 0);
+    for (let r = 0; r < grid.length; r += 1) {
+      for (const [pulse, key] of grid[r]) {
+        const at = r * 13200 + 7200 + pulse * 600;
+        t = attempt(t, key, at, at);
+      }
+    }
+
+    // 8 × 22 × 600 = 105600: the eighth round ends into terminal
+    // results, and a further pulse changes nothing.
+    t = advance(t, 105600);
+    expect(t.phase).toBe('results');
+    expect(t.round).toBe(8);
+    expect(t.records).toHaveLength(8);
+    expect(t.stats).toEqual({
+      perfect: 40, good: 0, wrong: 0, missed: 0, extras: 0,
+      score: 4800, apples: 8, crown: true,
+    });
+    t = advance(t, 105601);
+    expect(t.phase).toBe('results');
+    expect(t.stats).toEqual({
+      perfect: 40, good: 0, wrong: 0, missed: 0, extras: 0,
+      score: 4800, apples: 8, crown: true,
+    });
   });
 });
