@@ -6,6 +6,7 @@
  * is stored, shared between mounts or waited on.
  */
 
+import { mountSound } from '../../audio/sound.js';
 import { level, levels } from './levels.js';
 import { moves, score, start, step, undo, won } from './rules.js';
 import { createView } from './view.js';
@@ -79,6 +80,10 @@ export function create({ container, params, element }) {
   let paused = false;
   let disposed = false;
 
+  // One shared audio handle per mount: its capture listeners unlock on
+  // the first pointerdown or keydown, and a mute stops every voice.
+  const sound = mountSound(element, 'fold', current.sound);
+
   function emit(type, detail) {
     element.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
   }
@@ -92,14 +97,19 @@ export function create({ container, params, element }) {
     run = start(stageId);
     selected = level(stageId).creases[0];
     render();
-    emit('game-state', { state: 'running' });
+    // A reset underneath a pause stays paused: the running transition
+    // belongs to resume, never to the reset beneath it.
+    if (!paused) {
+      emit('game-state', { state: 'running' });
+    }
   }
 
   /**
    * Move the mount onto one chart: the launch frame again, the first
    * listed crease selected. Bests and the pause flag are retained, the
-   * reset is synchronous and fires exactly one running transition, and
-   * no attribute is ever written from here.
+   * reset is synchronous, fires exactly one running transition unless it
+   * lands inside a pause it keeps, and no attribute is ever written
+   * from here.
    * @param {number} id
    */
   function resetStage(id) {
@@ -112,8 +122,9 @@ export function create({ container, params, element }) {
 
   /**
    * Accept one host delivery. Only a changed stage resets, so a repeated
-   * stage value never erases the route in progress, and every callback
-   * is processed because a later one may carry a real external change.
+   * stage value never erases the route in progress, a changed sound flag
+   * reaches the shared handle at once, and every callback is processed
+   * because a later one may carry a real external change.
    * @param {Record<string, unknown>} [next]
    */
   function setParams(next) {
@@ -122,6 +133,9 @@ export function create({ container, params, element }) {
     }
     const merged = mergeParams(current, next);
     const changed = merged.stage !== current.stage;
+    if (merged.sound !== current.sound) {
+      sound.setEnabled(merged.sound);
+    }
     current = merged;
     if (changed) {
       resetStage(current.stage);
@@ -173,10 +187,24 @@ export function create({ container, params, element }) {
     if (action.action === 'fold') {
       const next = step(run, selected);
       if (next === run) {
+        // The blocked cue belongs to an explicit invalid attempt only:
+        // disabled controls, previews and locked inputs stay silent.
+        sound.play('blocked');
         return; // a rejected landing spends no turn and changes nothing
       }
+      const arrival = next.frames[next.frames.length - 1];
+      const departure = run.frames[run.frames.length - 1];
+      // Effects are scheduled before any event is published, so a
+      // synchronous pause from a listener can still cancel them.
+      sound.play('fold');
+      const victory = won(next);
+      if (victory) {
+        sound.play('dock');
+      } else if (arrival.punches > departure.punches) {
+        sound.play('stamp');
+      }
       run = next;
-      if (won(run)) {
+      if (victory) {
         settle();
       } else {
         render();
@@ -274,6 +302,34 @@ export function create({ container, params, element }) {
     freshAttempt();
   }
 
+  /**
+   * Pause once: input is blocked, the fold visual is cancelled, the
+   * voices stop and the paused state is published. Pausing again while
+   * already paused changes nothing.
+   */
+  function pause() {
+    if (disposed || paused) {
+      return;
+    }
+    paused = true;
+    render();
+    sound.stop();
+    emit('game-state', { state: 'paused' });
+  }
+
+  /**
+   * Resume once: the running or results state is restored silently, no
+   * cue replays and a finished ticket is never re-settled.
+   */
+  function resume() {
+    if (disposed || !paused) {
+      return;
+    }
+    paused = false;
+    render();
+    emit('game-state', { state: won(run) ? 'results' : 'running' });
+  }
+
   function dispose() {
     if (disposed) {
       return;
@@ -281,8 +337,10 @@ export function create({ container, params, element }) {
     disposed = true;
     element.removeEventListener('keydown', onKeydown);
     controller.abort();
+    view.cancelFold();
+    sound.dispose();
     view.dispose();
   }
 
-  return { setParams, advance, resetStage, restart, dispose };
+  return { setParams, advance, resetStage, restart, pause, resume, dispose };
 }

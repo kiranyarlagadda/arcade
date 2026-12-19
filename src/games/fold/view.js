@@ -291,11 +291,11 @@ const CSS = `
 /**
  * Mount one Fold Ferry chart into `container`. The returned render
  * repaints a stationary chart from a model; bind wires the delegated
- * native controls to a dispatch under an abort signal; dispose removes
- * only the owned root, style and listeners and stays safe when called
- * twice.
+ * native controls to a dispatch under an abort signal; cancelFold drops
+ * any running fold visual; dispose removes only the owned root, style
+ * and listeners and stays safe when called twice.
  * @param {HTMLElement} container
- * @returns {{ render: (model: FoldViewModel) => void, bind: (dispatch: (action: Action) => void, signal: AbortSignal) => void, dispose: () => void }}
+ * @returns {{ render: (model: FoldViewModel) => void, bind: (dispatch: (action: Action) => void, signal: AbortSignal) => void, cancelFold: () => void, dispose: () => void }}
  */
 export function createView(container) {
   const uid = `fold-view-${(viewCount += 1)}`;
@@ -626,29 +626,47 @@ export function createView(container) {
     }
   }
 
-  // ---- Fold motion: compress the leaf toward its hinge, expand the
-  // mirrored copy, 140 ms each. New input cancels any running visual and
-  // reduced motion leaves only the static transfer print.
+  // ---- Fold motion: a temporary clipped copy of the departing leaf is
+  // drawn over the committed board, hinged on the crease at 100n + 50 and
+  // folded through scale 1 → 0 → −1 → 0 → 1 at 0, 70, 140, 210 and 280 ms.
+  // Only the leaf ever mirrors, never HUD text. A new generation cancels
+  // any running visual, a late finish is ignored unless its generation and
+  // overlay are both still current, and reduced motion or an absent
+  // animate leaves only the static transfer print. The committed move is
+  // never delayed for any of it.
   const canAnimate = typeof root.animate === 'function';
+  let foldGeneration = 0;
 
-  function cancelOverlay() {
-    if (!overlay) {
+  /**
+   * Cancel the running fold visual: bump the generation so late finish
+   * callbacks are ignored, detach the active reference, cancel its
+   * animation and remove its nodes.
+   */
+  function cancelFold() {
+    foldGeneration += 1;
+    const active = overlay;
+    overlay = null;
+    if (!active) {
       return;
     }
-    const { nodes, animations, timer } = overlay;
-    overlay = null;
-    clearTimeout(timer);
-    for (const animation of animations) {
-      if (typeof animation.cancel === 'function') {
-        animation.cancel();
-      }
+    if (active.animation && typeof active.animation.cancel === 'function') {
+      active.animation.cancel();
     }
-    for (const node of nodes) {
+    for (const node of active.nodes) {
       node.remove();
     }
   }
 
-  function animateFold(run) {
+  /**
+   * Start one fold visual: cancel whatever was running, capture the new
+   * generation and draw the clipped copy of the departing leaf over the
+   * committed board. Pure presentation — the move itself is already
+   * committed and is never waited on.
+   * @param {import('./rules.js').Run} previous the run before the fold
+   * @param {string} crease the crease that carried the fold
+   */
+  function animateFold(previous, crease) {
+    cancelFold();
     if (!canAnimate) {
       return;
     }
@@ -658,88 +676,78 @@ export function createView(container) {
         return;
       }
     }
-    const last = run.frames[run.frames.length - 1];
-    const via = last.via;
-    const origin = run.frames.length > 1 ? run.frames[run.frames.length - 2].cell : null;
-    if (!via || !origin) {
+    if (typeof crease !== 'string' || !level(previous.id).creases.includes(crease)) {
       return;
     }
-    const stage = level(run.id);
-    if (!stage.creases.includes(via)) {
-      return;
-    }
-    const vertical = via[0] === 'V';
-    const hinge = seamOffset(via);
-    const fromLow = origin[vertical ? 0 : 1] <= Number(via[1]);
+    const origin = previous.frames[previous.frames.length - 1].cell;
+    const vertical = crease[0] === 'V';
+    const hinge = seamOffset(crease);
+    const fromLow = origin[vertical ? 0 : 1] <= Number(crease[1]);
 
+    const leafRect = vertical
+      ? {
+          x: fromLow ? 50 : hinge,
+          y: 50,
+          width: fromLow ? hinge - 50 : 650 - hinge,
+          height: 600,
+        }
+      : {
+          x: 50,
+          y: fromLow ? 50 : hinge,
+          width: 600,
+          height: fromLow ? hinge - 50 : 650 - hinge,
+        };
     const leaf = svgEl('g', { class: 'fold-leaf' });
-    leaf.appendChild(
-      svgEl('rect', {
-        ...(vertical
-          ? {
-              x: fromLow ? 50 : hinge,
-              y: 50,
-              width: fromLow ? hinge - 50 : 650 - hinge,
-              height: 600,
-            }
-          : {
-              x: 50,
-              y: fromLow ? 50 : hinge,
-              width: 600,
-              height: fromLow ? hinge - 50 : 650 - hinge,
-            }),
-      }),
-    );
+    leaf.appendChild(svgEl('rect', leafRect));
+    // The boat is clipped to the departing leaf so a wide hull never
+    // spills across the crease while the leaf folds.
+    const clipId = `${uid}-leaf-${foldGeneration}`;
+    const clip = svgEl('clipPath', { id: clipId });
+    clip.appendChild(svgEl('rect', leafRect));
+    defs.appendChild(clip);
+    leaf.setAttribute('clip-path', `url(#${clipId})`);
     const leafBoat = buildBoat('solid');
     const [ocx, ocy] = cellCenter(origin);
     leafBoat.node.setAttribute('transform', `translate(${ocx},${ocy})`);
     leaf.appendChild(leafBoat.node);
-
-    const mirror = svgEl('g');
-    const mirrorBoat = buildBoat('solid');
-    const [dcx, dcy] = cellCenter(last.cell);
-    mirrorBoat.node.setAttribute('transform', `translate(${dcx},${dcy})`);
-    mirror.appendChild(mirrorBoat.node);
-
     fx.appendChild(leaf);
-    fx.appendChild(mirror);
 
-    const animations = [];
+    const generation = foldGeneration;
+    const active = { nodes: [clip, leaf], animation: null };
+    let animation;
     try {
-      leaf.style.transformOrigin = vertical ? `${hinge}px 0px` : `0px ${hinge}px`;
-      const squeeze = vertical ? 'scaleX' : 'scaleY';
-      animations.push(
-        leaf.animate([{ transform: `${squeeze}(1)` }, { transform: `${squeeze}(0.12)` }], {
-          duration: 140,
-          easing: 'ease-in',
-          fill: 'forwards',
-        }),
+      // Through the attribute: not every DOM gives SVG elements a CSSOM
+      // style object, and the hinge is pure presentation.
+      leaf.setAttribute(
+        'style',
+        `transform-origin: ${vertical ? `${hinge}px 0px` : `0px ${hinge}px`}`,
       );
-      mirror.style.transformOrigin = '0px 0px';
-      const spread = vertical
-        ? [
-            { transform: `translate(${(hinge * 1.12).toFixed(2)}px,0) scale(-0.12,1)` },
-            { transform: `translate(${hinge * 2}px,0) scale(-1,1)` },
-          ]
-        : [
-            { transform: `translate(0,${(hinge * 1.12).toFixed(2)}px) scale(1,-0.12)` },
-            { transform: `translate(0,${hinge * 2}px) scale(1,-1)` },
-          ];
-      animations.push(mirror.animate(spread, { duration: 140, delay: 140, easing: 'ease-out', fill: 'forwards' }));
+      const squeeze = vertical ? 'scaleX' : 'scaleY';
+      animation = leaf.animate(
+        [
+          { transform: `${squeeze}(1)` },
+          { transform: `${squeeze}(0)` },
+          { transform: `${squeeze}(-1)` },
+          { transform: `${squeeze}(0)` },
+          { transform: `${squeeze}(1)` },
+        ],
+        { duration: 280 },
+      );
     } catch {
+      clip.remove();
       leaf.remove();
-      mirror.remove();
       return;
     }
-    overlay = {
-      nodes: [leaf, mirror],
-      animations,
-      timer: setTimeout(() => {
-        if (!disposed) {
-          cancelOverlay();
+    active.animation = animation;
+    animation.onfinish = () => {
+      if (generation === foldGeneration && overlay === active) {
+        overlay = null;
+        for (const node of active.nodes) {
+          node.remove();
         }
-      }, 340),
+      }
     };
+    overlay = active;
   }
 
   // ---- Resize: the host box may cross the 600 px line at any time.
@@ -795,7 +803,7 @@ export function createView(container) {
       return;
     }
     lastModel = model;
-    cancelOverlay();
+    cancelFold();
 
     const run = model.run;
     const stage = level(run.id);
@@ -806,10 +814,10 @@ export function createView(container) {
     const moveCount = moves(run);
     const predicted = finished ? { ok: false, reason: 'finished' } : preview(run, selected);
 
-    if (prevRun && prevRun.id === run.id && run.frames.length > prevRun.len && !paused) {
-      animateFold(run);
+    if (prevRun && prevRun.id === run.id && run.frames.length > prevRun.frames.length && !paused) {
+      animateFold(prevRun, last.via);
     }
-    prevRun = { id: run.id, len: run.frames.length };
+    prevRun = run;
 
     // Header and HUD.
     stageLine.textContent = `Stage ${stage.id}`;
@@ -945,7 +953,7 @@ export function createView(container) {
       return;
     }
     disposed = true;
-    cancelOverlay();
+    cancelFold();
     if (observer) {
       observer.disconnect();
       observer = null;
@@ -953,5 +961,5 @@ export function createView(container) {
     root.remove();
   }
 
-  return { render, bind, dispose };
+  return { render, bind, cancelFold, dispose };
 }

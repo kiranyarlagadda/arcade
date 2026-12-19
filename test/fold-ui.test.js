@@ -1,7 +1,8 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { create } from '../src/games/fold/index.js';
 import { createView } from '../src/games/fold/view.js';
 import { start, step } from '../src/games/fold/rules.js';
+import { mountSound } from '../src/audio/sound.js';
 
 it('FOLD-07 separates live ink from the selected ghost', () => {
   // The fixture is a plain attached div and real runs — no custom element.
@@ -426,4 +427,174 @@ it('FOLD-10 survives a delayed stage echo after the next move', () => {
     best: 1000,
   });
   expect(root.querySelector('.fold-tally').textContent).toBe('850 points · best 1,000');
+});
+
+// ---- FOLD-11. The gate spies on the shared sound module's mountSound
+// with fake methods and stubs animate with controllable finish callbacks,
+// so the fold leaf can be interrupted mid-flight on demand.
+vi.mock('../src/audio/sound.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, mountSound: vi.fn(actual.mountSound) };
+});
+const mountSoundSpy = vi.mocked(mountSound);
+
+it('FOLD-11 interrupts a moving leaf without rolling back ink or replaying sound', async () => {
+  mountSoundSpy.mockClear();
+
+  // A controllable animate stub: every call is recorded and its finish
+  // callback fires only when the test forces it, never on its own.
+  const animations = [];
+  const originalAnimate = Element.prototype.animate;
+  Element.prototype.animate = function stubAnimate(keyframes, options) {
+    const animation = {
+      keyframes,
+      options,
+      onfinish: null,
+      cancel() {},
+      finish() {
+        if (typeof animation.onfinish === 'function') {
+          animation.onfinish();
+        }
+      },
+    };
+    animations.push(animation);
+    return animation;
+  };
+
+  // Reduced motion is off until the gate switches it on.
+  const originalMatchMedia = globalThis.matchMedia;
+  let reduceMotion = false;
+  globalThis.matchMedia = (query) => ({
+    media: String(query),
+    matches: reduceMotion && String(query).includes('prefers-reduced-motion'),
+  });
+
+  // The sound handle of this mount: fake methods, real call recording.
+  const handle = {
+    play: vi.fn(),
+    stop: vi.fn(),
+    setEnabled: vi.fn(),
+    dispose: vi.fn(),
+  };
+  mountSoundSpy.mockImplementationOnce(() => handle);
+
+  const host = document.createElement('div');
+  host.tabIndex = 0;
+  document.body.appendChild(host);
+  const states = [];
+  const results = [];
+  host.addEventListener('game-state', (event) => states.push(event.detail));
+  host.addEventListener('game-result', (event) => results.push(event.detail));
+  const instance = create({ container: host, params: { stage: 3, sound: true }, element: host });
+  mounted.push({ host, instance });
+
+  try {
+    const root = host.querySelector('.fold-root');
+    const solid = () => root.querySelector('[data-ink="solid"]').getAttribute('data-cell');
+    const hud = () => root.querySelector('.fold-hud').textContent;
+    const leaves = () => root.querySelectorAll('.fold-leaf').length;
+    const plays = () => handle.play.mock.calls.map(([event]) => event);
+    const key = (init) => {
+      host.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }),
+      );
+    };
+    const fold = () => root.querySelector('[data-action="fold"]').click();
+
+    // ---- One mount, one sound handle: the host element, the fold game
+    // and the enabled flag it was created with.
+    expect(mountSoundSpy).toHaveBeenCalledTimes(1);
+    expect(mountSoundSpy).toHaveBeenNthCalledWith(1, host, 'fold', true);
+
+    // ---- Host Enter on V2: the landing is the D1 reef, so the fold is
+    // refused with the blocked cue and the launch stays untouched.
+    host.focus();
+    key({ key: 'Enter' });
+    expect(plays()).toEqual(['blocked']);
+    expect(solid()).toBe('1,1');
+    expect(hud()).toBe('0 folds · par 4');
+
+    // ---- Select V3 and fold twice 70 ms apart: A1 crosses to the F1
+    // office and back, punching ① on the way out.
+    root.querySelector('[data-crease="V3"]').click();
+    fold();
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    fold();
+    expect(solid()).toBe('1,1');
+    expect(hud()).toBe('2 folds · par 4');
+    expect(root.querySelectorAll('.fold-punch-done')).toHaveLength(1);
+    expect(plays()).toEqual(['blocked', 'fold', 'stamp', 'fold']);
+
+    // ---- The first leaf is still moving when the second fold lands.
+    // Forcing its finish late must not touch the newer overlay.
+    expect(leaves()).toBe(1);
+    animations[0].finish();
+    expect(leaves()).toBe(1);
+
+    // ---- Pause twice: the moving leaf is cancelled and the voices are
+    // stopped exactly once; the second pause changes nothing.
+    instance.pause();
+    instance.pause();
+    expect(leaves()).toBe(0);
+    expect(handle.stop).toHaveBeenCalledTimes(1);
+    expect(states).toContainEqual({ state: 'paused' });
+
+    // ---- A stale finish after the pause resurrects nothing, and Enter
+    // on the paused host is locked out: still two folds on the route.
+    animations[1].finish();
+    key({ key: 'Enter' });
+    expect(leaves()).toBe(0);
+    expect(solid()).toBe('1,1');
+    expect(hud()).toBe('2 folds · par 4');
+    expect(plays()).toHaveLength(4);
+
+    // ---- Mute silences the handle, a restart while paused clears the
+    // attempt without leaving the pause, and resume lands at A1/0.
+    instance.setParams({ sound: false });
+    expect(handle.setEnabled).toHaveBeenCalledWith(false);
+    instance.restart();
+    expect(solid()).toBe('1,1');
+    expect(states).toEqual([{ state: 'running' }, { state: 'paused' }]);
+    instance.resume();
+    expect(solid()).toBe('1,1');
+    expect(root.querySelectorAll('.fold-punch-done')).toHaveLength(0);
+    expect(hud()).toBe('0 folds · par 4');
+
+    // ---- Reduced motion skips the overlay entirely: stage 1 is won
+    // with sound back on, paying the fold and the dock bell only.
+    reduceMotion = true;
+    instance.setParams({ stage: 1 });
+    instance.setParams({ sound: true });
+    const animatedBefore = animations.length;
+    fold();
+    expect(plays()).toEqual(['blocked', 'fold', 'stamp', 'fold', 'fold', 'dock']);
+    expect(animations).toHaveLength(animatedBefore);
+    expect(leaves()).toBe(0);
+    expect(results).toEqual([
+      { name: 'fold', mode: 'stage', stats: { stage: 1, moves: 1, par: 1, score: 1000 }, best: 1000 },
+    ]);
+
+    // ---- Pausing and resuming the stamped ticket replays nothing.
+    instance.pause();
+    instance.resume();
+    expect(results).toHaveLength(1);
+
+    // ---- Double disposal stops the sound once and locks the keys.
+    instance.dispose();
+    instance.dispose();
+    expect(handle.dispose).toHaveBeenCalledTimes(1);
+    key({ key: 'Enter' });
+    key({ key: 'z' });
+    expect(plays()).toHaveLength(6);
+    expect(results).toHaveLength(1);
+  } finally {
+    host.remove();
+    mountSoundSpy.mockRestore();
+    if (originalAnimate === undefined) {
+      delete Element.prototype.animate;
+    } else {
+      Element.prototype.animate = originalAnimate;
+    }
+    globalThis.matchMedia = originalMatchMedia;
+  }
 });
