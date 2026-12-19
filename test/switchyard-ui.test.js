@@ -4,6 +4,8 @@ import { mountSound } from '../src/audio/sound.js';
 import { initial, command, step } from '../src/games/switchyard/rules.js';
 import { createPanel } from '../src/games/switchyard/view.js';
 import { create } from '../src/games/switchyard/index.js';
+import { GAMES, GAME_NAMES } from '../src/arcade-game.js';
+import { GAME_INFO } from '../src/index.js';
 
 // happy-dom ships no matchMedia, and the panel re-reads it on every render.
 // Each test flips this flag explicitly instead of inheriting a default.
@@ -1616,6 +1618,302 @@ it('publishes one immutable result snapshot per run despite storage denial', () 
       delete window.localStorage;
     } else {
       Object.defineProperty(window, 'localStorage', realStorage);
+    }
+    restore();
+    reducedMotion = false;
+  }
+});
+
+// The SWITCHYARD-12 gate. The real <arcade-game> host loads the cartridge
+// through its lazy roster entry, the mount reads an invalid shift and a
+// stringified sound straight off the attributes, and removal from the page
+// releases every listener, observer, frame and root the mount owned.
+it('loads switchyard lazily and releases every resource on removal', async () => {
+  reducedMotion = false;
+
+  // Frames are queued by id and delivered one timestamp at a time.
+  const queue = new Map();
+  let nextFrameId = 0;
+  let lastCallback = null;
+  const realRequestFrame = globalThis.requestAnimationFrame;
+  const realCancelFrame = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => {
+    nextFrameId += 1;
+    queue.set(nextFrameId, callback);
+    lastCallback = callback;
+    return nextFrameId;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    queue.delete(id);
+  };
+
+  // Both observers in play are stubbed and every instance is recorded so
+  // the gate can count them: the host's intersection observer and the
+  // mount's resize observer.
+  const resizeObservers = [];
+  const realResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      resizeObservers.push(this);
+    }
+
+    observe(target) {
+      this.targets.push(target);
+    }
+
+    unobserve() {}
+
+    disconnect() {
+      this.disconnected = true;
+      this.targets = [];
+    }
+  };
+  const intersectionObservers = [];
+  const realIntersectionObserver = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      intersectionObservers.push(this);
+    }
+
+    observe(target) {
+      this.targets.push(target);
+    }
+
+    unobserve() {}
+
+    disconnect() {
+      this.disconnected = true;
+      this.targets = [];
+    }
+  };
+
+  // happy-dom ships no storage, so the gate installs its own stand-in and
+  // states the record keys it starts from: empty.
+  const records = new Map();
+  const realStorage = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => records.get(key) ?? null,
+      setItem: (key, value) => records.set(key, String(value)),
+      removeItem: (key) => records.delete(key),
+    },
+  });
+  window.localStorage.removeItem('arcade:switchyard:best:dusk');
+  window.localStorage.removeItem('arcade:switchyard:best:midnight');
+  expect(window.localStorage.getItem('arcade:switchyard:best:dusk')).toBe(null);
+  expect(window.localStorage.getItem('arcade:switchyard:best:midnight')).toBe(null);
+
+  // Every add and remove on the document and the host element is counted,
+  // so the teardown can be held against the baseline taken before the
+  // element ever connects.
+  let live = 0;
+  const watched = [];
+  function watch(target) {
+    const realAdd = target.addEventListener;
+    const realRemove = target.removeEventListener;
+    watched.push({ target, realAdd, realRemove });
+    target.addEventListener = (...args) => {
+      live += 1;
+      return realAdd.apply(target, args);
+    };
+    target.removeEventListener = (...args) => {
+      live -= 1;
+      return realRemove.apply(target, args);
+    };
+  }
+
+  function restore() {
+    for (const { target, realAdd, realRemove } of watched) {
+      target.addEventListener = realAdd;
+      target.removeEventListener = realRemove;
+    }
+    globalThis.requestAnimationFrame = realRequestFrame;
+    globalThis.cancelAnimationFrame = realCancelFrame;
+    globalThis.ResizeObserver = realResizeObserver;
+    globalThis.IntersectionObserver = realIntersectionObserver;
+    if (realStorage === undefined) {
+      delete window.localStorage;
+    } else {
+      Object.defineProperty(window, 'localStorage', realStorage);
+    }
+  }
+
+  /** Deliver the one outstanding frame; false when none is armed. */
+  function deliver(timestamp) {
+    const armed = [...queue.entries()];
+    if (armed.length !== 1) {
+      return false;
+    }
+    const [id, callback] = armed[0];
+    queue.delete(id);
+    callback(timestamp);
+    return true;
+  }
+
+  // One macrotask turn is enough for happy-dom to deliver the mutation
+  // records and the lazy import queued before it.
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const statesOf = (seen) =>
+    seen.filter((event) => event.type === 'game-state').map((event) => event.detail.state);
+  const statOf = (node, name) => node.querySelector(`[data-stat="${name}"]`).textContent;
+
+  // The real host element, configured before it ever touches the page: an
+  // invalid shift and a stringified sound are both attribute values the
+  // host coerces through the schema before the mount is built.
+  const el = document.createElement('arcade-game');
+  setSize(el, 900, 600);
+  el.setAttribute('name', 'switchyard');
+  el.setAttribute('mode', 'invalid');
+  el.setAttribute('sound', 'false');
+  expect(el.game).toBe(null);
+
+  // The subscriptions and the listener baseline both land before the
+  // element connects.
+  const seen = [];
+  for (const type of ['game-ready', 'game-state', 'game-result']) {
+    el.addEventListener(type, (event) => seen.push({ type, detail: event.detail }));
+  }
+  const ready = new Promise((resolve) => {
+    el.addEventListener('game-ready', () => resolve());
+  });
+  watch(document);
+  watch(el);
+  const baseline = live;
+  let fresh = null;
+
+  try {
+    document.body.append(el);
+    await ready;
+    await settle();
+
+    // Exactly one ready announcement carrying the cartridge identity, and
+    // the mount reads the fallback shift and the muted sound off its
+    // attributes: 0/27 on the clock strip, Sound off.
+    const readyEvents = seen.filter((event) => event.type === 'game-ready');
+    expect(readyEvents).toHaveLength(1);
+    expect(readyEvents[0].detail.name).toBe('switchyard');
+    expect(statesOf(seen)).toEqual(['idle']);
+    expect(statOf(el, 'tick')).toBe('0/27');
+    expect(el.querySelector('[data-lamp="sound"]').dataset.lit).toBe('false');
+    expect(el.querySelector('[data-action="sound"]').getAttribute('aria-pressed')).toBe('false');
+    expect(queue.size).toBe(0);
+    expect(el.game).not.toBeNull();
+
+    // The counted listeners grew by exactly the four edges the host and
+    // the mount own outside the root: the host's visibilitychange on the
+    // document, the mount's keydown on the host element, and the sound
+    // adapter's two capture listeners on the host element. The root's own
+    // delegated click joined with the root it lives on.
+    const root = el.querySelector('.switchyard-mount');
+    expect(root).not.toBeNull();
+    expect(live - baseline).toBe(4);
+
+    // Both observers watch the host element itself.
+    expect(resizeObservers).toHaveLength(1);
+    expect(resizeObservers[0].targets).toEqual([el]);
+    expect(intersectionObservers).toHaveLength(1);
+    expect(intersectionObservers[0].targets).toEqual([el]);
+
+    // Setting the shift attribute delivers through the host's mutation
+    // observer: the mount resets to a fresh idle board at midnight's
+    // 32-tick limit, and idle over idle emits no state of its own.
+    el.setAttribute('mode', 'midnight');
+    await settle();
+    expect(statOf(el, 'tick')).toBe('0/32');
+    expect(statesOf(seen)).toEqual(['idle']);
+
+    // Start, dispatch the head ticket, then one baseline frame plus five
+    // quarter-second frames plus a 200ms frame: midnight's 1450ms tick
+    // closes exactly once and the pending ticket claims the gate.
+    el.querySelector('[data-action="start"]').click();
+    expect(statesOf(seen)).toEqual(['idle', 'running']);
+    expect(queue.size).toBe(1);
+    el.querySelector('[data-action="dispatch"]').click();
+    expect(statesOf(seen)).toEqual(['idle', 'running']);
+    expect(deliver(0)).toBe(true);
+    for (const stamp of [250, 500, 750, 1000, 1250]) {
+      expect(deliver(stamp)).toBe(true);
+    }
+    expect(statOf(el, 'tick')).toBe('0/32');
+    expect(deliver(1450)).toBe(true);
+    expect(statOf(el, 'tick')).toBe('1/32');
+    expect(el.querySelector('[data-block="0"]').getAttribute('data-id')).toBe('1');
+    expect(
+      [...el.querySelectorAll('[data-engine]')].map((engine) => Number(engine.getAttribute('data-engine'))),
+    ).toEqual([1]);
+
+    // The live instance and its armed frame are saved for the teardown.
+    const instance = el.game;
+    const staleFrame = lastCallback;
+    expect(queue.size).toBe(1);
+
+    // Removal from the page tears the mount down, the saved instance is
+    // disposed twice more, and the stale frame lands on a dead mount:
+    // nothing owned survives and nothing announces itself afterwards.
+    el.remove();
+    expect(el.game).toBe(null);
+    expect(el.isConnected).toBe(false);
+    instance.dispose();
+    instance.dispose();
+    staleFrame(999999);
+    expect(el.childNodes).toHaveLength(0);
+    expect(document.body.contains(el)).toBe(false);
+    expect(live - baseline).toBe(0);
+    expect(resizeObservers.every((observer) => observer.disconnected)).toBe(true);
+    expect(intersectionObservers.every((observer) => observer.disconnected)).toBe(true);
+    expect(queue.size).toBe(0);
+    expect(statesOf(seen)).toEqual(['idle', 'running']);
+    expect(seen.filter((event) => event.type === 'game-result')).toHaveLength(0);
+    expect(records.size).toBe(0);
+
+    // A remount comes up fresh and idle at the default shift.
+    fresh = document.createElement('arcade-game');
+    setSize(fresh, 900, 600);
+    fresh.setAttribute('name', 'switchyard');
+    const freshSeen = [];
+    for (const type of ['game-ready', 'game-state', 'game-result']) {
+      fresh.addEventListener(type, (event) => freshSeen.push({ type, detail: event.detail }));
+    }
+    const freshReady = new Promise((resolve) => {
+      fresh.addEventListener('game-ready', () => resolve());
+    });
+    document.body.append(fresh);
+    await freshReady;
+    await settle();
+    expect(statesOf(freshSeen)).toEqual(['idle']);
+    expect(statOf(fresh, 'tick')).toBe('0/27');
+    expect(fresh.querySelector('[data-lamp="sound"]').dataset.lit).toBe('false');
+    expect(queue.size).toBe(0);
+    expect(fresh.game).not.toBeNull();
+    fresh.remove();
+
+    // One roster entry behind a lazy thunk, a shim that re-exports exactly
+    // the contract, and picker metadata that mirrors it title for title.
+    expect(GAME_NAMES.filter((name) => name === 'switchyard')).toHaveLength(1);
+    expect(typeof GAMES.switchyard).toBe('function');
+    const loaded = await GAMES.switchyard();
+    expect(Object.keys(loaded).sort()).toEqual(['create', 'meta']);
+    expect(loaded.meta.name).toBe('switchyard');
+    expect(loaded.meta.title).toBe('Switchyard');
+    expect(loaded.meta.blurb).toBe(
+      'Flip the points, dispatch tiny night trains and keep one block clear until dawn.',
+    );
+    expect(loaded.meta.tags).toContain('strategy');
+    expect(Object.keys(loaded.meta.params)).toEqual(['mode', 'sound']);
+    expect(GAME_INFO.switchyard.title).toBe(loaded.meta.title);
+    expect(GAME_INFO.switchyard.blurb).toBe(loaded.meta.blurb);
+    expect(GAME_INFO.switchyard.tag).toBe('strategy');
+  } finally {
+    el.remove();
+    if (fresh !== null) {
+      fresh.remove();
     }
     restore();
     reducedMotion = false;

@@ -77,6 +77,7 @@ export const GAMES = {
   volley: () => import('./games/volley.js'),
   fold: () => import('./games/fold.js'),
   apogee: () => import('./games/apogee.js'),
+  switchyard: () => import('./games/switchyard.js'),
 };
 
 export const GAME_NAMES = Object.keys(GAMES);
