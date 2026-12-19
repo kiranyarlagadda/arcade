@@ -135,7 +135,7 @@ export function create({ container, params = {}, element } = {}) {
     .cascade-pads{display:grid;grid-template-columns:repeat(3,44px);gap:6px}
     .cascade-pads[hidden]{display:none}
     .cascade-start{width:100%}
-    .cascade-hint,.cascade-batch{margin:0;padding:4px;box-sizing:border-box;background:#10141ff5;color:#ffd479;pointer-events:none}
+    .cascade-hint,.cascade-batch{margin:0;padding:4px;box-sizing:border-box;background:#10141ff5;color:#ffd479;pointer-events:none;overflow-wrap:anywhere;text-wrap:balance;border-radius:6px}
     .cascade-hud,.cascade-live{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
   `;
   root.append(style);
@@ -175,10 +175,14 @@ export function create({ container, params = {}, element } = {}) {
     const y = box.pads?.y ?? box.height - 112;
     controls.style.left = x + 'px';
     controls.style.top = y + 'px';
-    for (const label of [hint,batchLine]) {
-      label.style.width = (box.pads ? Math.min(x - 4, box.board.width + 22) : 144) + 'px';
-      label.style.left = (box.pads ? 1 : x) + 'px';
-      label.style.top = (box.pads ? box.height * .32 : y - 60) + 'px';
+    const left = box.pads ? box.board.x + box.board.width + 8 : x;
+    const width = box.pads ? Math.min(144, x - left - 8) : 144;
+    for (const label of [hint, batchLine]) {
+      label.style.width = width + 'px';
+      label.style.left = left + 'px';
+      label.style.top = box.pads ? '50%' : y - 60 + 'px';
+      label.style.transform = box.pads ? 'translateY(-50%)' : '';
+      label.style.fontSize = width < 90 ? '11px' : '13px';
     }
     paint();
   }

@@ -108,6 +108,7 @@ const TAU = Math.PI * 2;
 // Every context method the painter needs. A host whose canvas hands back
 // nothing, or a partial stand-in, is skipped rather than called into.
 const REQUIRED = Object.freeze([
+  'save', 'restore', 'roundRect', 'clip',
   'setTransform',
   'fillRect',
   'beginPath',
@@ -190,10 +191,12 @@ export function layout(width, height, dpr) {
     // readouts under it.
     const column = Math.max(0, padsY - MARGIN - GUTTER);
     const strip = Math.min(column, 40, Math.max(26, column - 50 - GUTTER));
+    // Leave a readable message column between the ceramic rim and HUD.
+    const messageWidth = 54;
     // A host too small for even one cell yields 0, and the painter skips it.
     const cell = Math.max(
       0,
-      Math.floor(Math.min((sideX - GUTTER - MARGIN) / COLS, freeHeight / ROWS)),
+      Math.floor(Math.min((sideX - 2 * GUTTER - messageWidth - MARGIN) / COLS, freeHeight / ROWS)),
     );
     return Object.freeze({
       width: w,
@@ -363,6 +366,11 @@ export function scene(previous, current) {
  * cut into the surface.
  */
 function paintTile(ctx, x, y, size, glaze, id) {
+  const edge = Math.max(0.5, size * 0.05);
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x + edge, y + edge, size - edge * 2, size - edge * 2, size * 0.16);
+  ctx.clip();
   ctx.fillStyle = glaze;
   ctx.fillRect(x, y, size, size);
   const facet = Math.max(1, Math.round(size * 0.18));
@@ -370,10 +378,10 @@ function paintTile(ctx, x, y, size, glaze, id) {
   ctx.fillRect(x, y, size, facet);
   ctx.fillStyle = FACET_LEFT;
   ctx.fillRect(x, y, facet, size);
+  ctx.restore();
+  // The current path survives restore, so the grout follows the same rim.
   ctx.strokeStyle = PALETTE.grout;
   ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.rect(x + 0.5, y + 0.5, size - 1, size - 1);
   ctx.stroke();
 
   const inset = size * 0.32;
@@ -482,12 +490,18 @@ function text(ctx, value, x, y, width, size, color = PALETTE.text) {
   ctx.fillText(String(value), x, y, width);
 }
 
-function paintHud(ctx, hud, data) {
+function paintHud(ctx, box, data) {
+  const { hud, previews } = box;
   const {x, y, width, height} = hud;
   if (width <= 0 || height < 12) return;
   const chain = '×' + Math.max(1, data.chain);
   const gold = PALETTE.gold;
   const muted = PALETTE.glaze[5];
+  if (box.mode === 'wide') {
+    const top = previews.y + previews.height + 16;
+    text(ctx, 'CHAIN', previews.x, top, previews.width, 13, muted);
+    text(ctx, chain, previews.x, top + 17, previews.width, 21, gold);
+  }
   if (height < 240) {
     // Reserve the bottom row for the three short counters. Keep long scores
     // on their own rows so an extra digit never moves the pad grid.
@@ -503,7 +517,7 @@ function paintHud(ctx, hud, data) {
     text(ctx, data.best, x + 46, y + line, width - 46, Math.min(size, 14));
     text(ctx, 'LV ' + data.level, x, y + 2 * line, 38, 11);
     text(ctx, 'SEAMS ' + data.seams, x + 42, y + 2 * line, 68, 11);
-    text(ctx, chain, x + 114, y + 2 * line, width - 114, 11, gold);
+    if (box.pads) text(ctx, chain, x + 114, y + 2 * line, width - 114, 11, gold);
     return;
   }
 
@@ -511,7 +525,9 @@ function paintHud(ctx, hud, data) {
   ctx.fillStyle = PALETTE.frame;
   ctx.fillRect(x, y + step * 2, width, 1);
   const values = [data.score, data.best, data.level, data.seams, chain];
-  ['SCORE', 'BEST', 'LEVEL', 'SEAMS', 'CHAIN'].forEach((label, i) => {
+  const labels = ['SCORE', 'BEST', 'LEVEL', 'SEAMS'];
+  if (box.pads) labels.push('CHAIN');
+  labels.forEach((label, i) => {
     const top = y + i * step + (i >= 2 ? 6 : 0);
     text(ctx, label, x, top, width, 13, i ? muted : gold);
     text(ctx, values[i], x, top + 17, width, i ? 21 : Math.min(32, step - 18), i ? PALETTE.text : gold);
@@ -555,8 +571,8 @@ export function draw(ctx, data, box, fraction = 0, reduced = false) {
   paintFrame(ctx, box);
 
   ctx.fillStyle = PALETTE.socket;
+  const gap = 1;
   for (const [x, y] of data.sockets) {
-    const gap = b.cell >= 14 ? 1 : 0;
     ctx.fillRect(b.x + x * b.cell, b.y + y * b.cell, b.cell - gap, b.cell - gap);
   }
 
@@ -574,5 +590,5 @@ export function draw(ctx, data, box, fraction = 0, reduced = false) {
 
   paintMarks(ctx, data.marks, box, sweep);
   paintPreviews(ctx, data.previews, box);
-  paintHud(ctx, box.hud, data);
+  paintHud(ctx, box, data);
 }

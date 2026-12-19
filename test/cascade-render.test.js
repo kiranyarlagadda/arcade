@@ -2,7 +2,8 @@
  * @vitest-environment happy-dom
  */
 
-import { describe, expect, it } from 'vitest';
+import { create } from '../src/games/cascade/index.js';
+import { describe, expect, it, vi } from 'vitest';
 import { initial, step } from '../src/games/cascade/rules.js';
 import { PALETTE, SOCKETS, layout, scene, draw } from '../src/games/cascade/render.js';
 
@@ -37,6 +38,8 @@ function mockContext() {
     moveTo(...args) { record('moveTo', args); },
     lineTo(...args) { record('lineTo', args); },
     rect(...args) { record('rect', args); },
+    roundRect(...args) { record('roundRect', args); },
+    clip() { record('clip', []); },
     arc(...args) { record('arc', args); },
     fill() { record('fill', []); },
     stroke() { record('stroke', []); },
@@ -224,4 +227,80 @@ it('keeps the score and both previews clear of the touch pads', () => {
       expect(box.previews.x).toBeGreaterThan(box.board.x + box.board.width + 4);
     }
   }
+});
+
+describe('Cascade cabinet artwork', () => {
+  const state = initial({ seed: 1 });
+  function painted(width, height) {
+    const { ctx, calls } = mockContext();
+    const box = layout(width, height, 2);
+    draw(ctx, { ...scene(state, state), chain: 2 }, box);
+    return { calls, box };
+  }
+
+  it('keeps both banner boxes beyond the painted outer edge of the well on resize', () => {
+    const host = document.createElement('div');
+    const { ctx, calls } = mockContext();
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
+    const game = create({ container: host, element: host, params: { sound: false } });
+    try {
+      for (const [width, height] of [[910, 606], [365, 242], [300, 200], [320, 213], [599, 399], [600, 400]]) {
+        Object.defineProperties(host, {
+          clientWidth: { configurable: true, value: width },
+          clientHeight: { configurable: true, value: height },
+        });
+        calls.length = 0;
+        game.resize();
+        const frame = calls.find(c => c.method === 'rect' && c.strokeStyle === PALETTE.frame);
+        const right = frame.args[0] + frame.args[2] + frame.lineWidth / 2;
+        for (const name of ['hint', 'batch']) {
+          const { left, width: span } = host.querySelector('.cascade-' + name).style;
+          expect(parseFloat(left)).toBeGreaterThan(right);
+          expect(parseFloat(span)).toBeGreaterThanOrEqual(52);
+          expect(parseFloat(left) + parseFloat(span)).toBeLessThanOrEqual(width);
+        }
+      }
+    } finally {
+      game.dispose();
+      canvas.mockRestore();
+    }
+  });
+
+  it('separates adjacent phone sockets in both axes', () => {
+    const { calls } = painted(365, 242);
+    const sockets = calls.filter(c => c.method === 'fillRect' && c.fillStyle === PALETTE.socket);
+    const [x, y, w, h] = sockets[0].args;
+    expect(x + w).toBeLessThan(sockets[1].args[0]);
+    expect(y + h).toBeLessThan(sockets[9].args[1]);
+  });
+
+  it('clips both facets to inset rounded tiles on the board and in both previews', () => {
+    for (const [w, h] of [[365, 242], [910, 606]]) {
+      const { calls, box } = painted(w, h);
+      const tiles = methodCalls(calls, 'roundRect');
+      expect(tiles.filter(c => inBoard(c, box.board))).toHaveLength(12);
+      expect(tiles.filter(c => inBoard(c, box.previews))).toHaveLength(8);
+      expect(tiles.every(c => c.args[4] > 0)).toBe(true);
+      const [x, y, size] = tiles[0].args;
+      expect(x).toBeGreaterThan(box.board.x + 2 * box.board.cell);
+      expect(y).toBeGreaterThan(box.board.y + 14 * box.board.cell);
+      expect(size).toBeLessThan(box.board.cell);
+      expect(methodCalls(calls, 'clip')).toHaveLength(20);
+      for (const alpha of ['0.14', '0.1']) {
+        expect(calls.filter(c => c.method === 'fillRect' && c.fillStyle === `rgba(255,255,255,${alpha})`)).toHaveLength(20);
+      }
+      expect(calls.filter(c => c.method === 'stroke' && c.strokeStyle === PALETTE.grout)).toHaveLength(20);
+      expect(calls.filter(c => c.method === 'stroke' && c.strokeStyle === 'rgba(4,5,10,0.45)')).toHaveLength(20);
+    }
+  });
+
+  it('paints the persistent chain under the right previews and above the pads', () => {
+    const { calls, box } = painted(910, 606);
+    for (const value of ['CHAIN', '×2']) {
+      const { args: [, x, y] } = calls.find(c => c.method === 'fillText' && c.args[0] === value);
+      expect(x).toBeGreaterThanOrEqual(box.previews.x);
+      expect(y).toBeGreaterThanOrEqual(box.previews.y + box.previews.height);
+      expect(y + 22).toBeLessThan(box.height - 112);
+    }
+  });
 });
