@@ -22,4 +22,5 @@ export const GAME_INFO = {
   cascade: {title:'Cascade',tag:'puzzle',blurb:'I bridge gaps with glazed shards and crack the seams to set off chain reactions.'},
   volley: { title: 'Volley', tag: 'reflex', blurb: 'I catch the ball dead centre to bank a curve, then bend my next shot past a friend or the CPU.' },
   fold: { title: 'Fold Ferry', tag: 'puzzle', blurb: 'I fold a paper sea to stamp every ticket and ferry the mail home.' },
+  apogee: { title: 'Apogee', tag: 'reflex', blurb: 'Time your release to scoop up orbital mail and stick the landing.' },
 };
