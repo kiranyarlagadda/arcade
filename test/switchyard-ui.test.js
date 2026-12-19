@@ -1,7 +1,8 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 
 import { initial, command, step } from '../src/games/switchyard/rules.js';
 import { createPanel } from '../src/games/switchyard/view.js';
+import { create } from '../src/games/switchyard/index.js';
 
 // happy-dom ships no matchMedia, and the panel re-reads it on every render.
 // Each test flips this flag explicitly instead of inheriting a default.
@@ -284,4 +285,265 @@ it('scopes its stylesheet to the cartridge palette', () => {
   expect(css).toContain('44px');
 
   panel.dispose();
+});
+
+// The direct-mount gate for SWITCHYARD-08: one shift read entirely through
+// the events the mount emits, the clock the panel paints and the frame
+// queue the test drives by hand. No run internals are touched.
+it('preserves fractional time without replaying hidden time', () => {
+  reducedMotion = true;
+
+  // happy-dom ships no storage, so the gate installs its own stand-in and
+  // states the record key it starts from: empty.
+  const records = new Map();
+  const realStorage = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => records.get(key) ?? null,
+      setItem: (key, value) => records.set(key, String(value)),
+      removeItem: (key) => records.delete(key),
+    },
+  });
+  window.localStorage.removeItem('arcade:switchyard:best:dusk');
+  expect(window.localStorage.getItem('arcade:switchyard:best:dusk')).toBe(null);
+
+  // Every observer instance is recorded so the gate can count them.
+  const observers = [];
+  const realResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+
+    observe(target) {
+      this.targets.push(target);
+    }
+
+    unobserve() {}
+
+    disconnect() {
+      this.disconnected = true;
+      this.targets = [];
+    }
+  };
+
+  // Frames are queued by id and delivered one timestamp at a time.
+  const queue = new Map();
+  let nextFrameId = 0;
+  let lastCallback = null;
+  const realRequestFrame = globalThis.requestAnimationFrame;
+  const realCancelFrame = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => {
+    nextFrameId += 1;
+    queue.set(nextFrameId, callback);
+    lastCallback = callback;
+    return nextFrameId;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    queue.delete(id);
+  };
+  const intervals = vi.spyOn(globalThis, 'setInterval');
+
+  function restore() {
+    globalThis.ResizeObserver = realResizeObserver;
+    globalThis.requestAnimationFrame = realRequestFrame;
+    globalThis.cancelAnimationFrame = realCancelFrame;
+    if (realStorage === undefined) {
+      delete window.localStorage;
+    } else {
+      Object.defineProperty(window, 'localStorage', realStorage);
+    }
+    intervals.mockRestore();
+  }
+
+  /** Deliver the one outstanding frame; false when none is armed. */
+  function deliver(timestamp) {
+    const armed = [...queue.entries()];
+    if (armed.length !== 1) {
+      return false;
+    }
+    const [id, callback] = armed[0];
+    queue.delete(id);
+    callback(timestamp);
+    return true;
+  }
+
+  // The host is connected and focusable before the mount is built, and the
+  // container and the element are the same node.
+  const host = document.createElement('div');
+  host.tabIndex = 0;
+  document.body.append(host);
+  const events = [];
+  for (const type of ['game-state', 'game-result']) {
+    host.addEventListener(type, (event) => events.push({ type, detail: event.detail }));
+  }
+  const states = () => events.filter((event) => event.type === 'game-state').map((event) => event.detail.state);
+  const readout = () => host.querySelector('[data-clock="readout"]').textContent;
+  const tickStat = () => host.querySelector('[data-stat="tick"]').textContent;
+
+  try {
+    const game = create({ container: host, params: { mode: 'dusk', sound: false }, element: host });
+    const startButton = [...host.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === 'Start',
+    );
+    const pauseTap = host.querySelector('[data-action="pause"]');
+    expect(startButton).toBeDefined();
+    expect(pauseTap).not.toBeNull();
+
+    // Create leaves the yard idle with no frame armed, and the mount owns
+    // exactly one observer over the host.
+    expect(states()).toEqual(['idle']);
+    expect(queue.size).toBe(0);
+    expect(observers).toHaveLength(1);
+    expect(observers[0].targets).toEqual([host]);
+
+    // Start runs the shift and arms exactly one frame.
+    startButton.click();
+    expect(states()).toEqual(['idle', 'running']);
+    expect(queue.size).toBe(1);
+
+    // 0, 1000, 1250, 1500: the 1000ms gap is clamped to 250ms, so 750ms of
+    // the 2000ms tick is banked and 1250ms remain.
+    deliver(0);
+    deliver(1000);
+    deliver(1250);
+    deliver(1500);
+    expect(states()).toEqual(['idle', 'running']);
+    expect(tickStat()).toBe('0/27');
+    expect(readout()).toBe('1.3s remaining');
+
+    // A host suspension cancels the armed frame and clears the stamp; a
+    // second suspension is inert.
+    game.pause();
+    game.pause();
+    expect(states()).toEqual(['idle', 'running', 'paused']);
+    expect(queue.size).toBe(0);
+
+    // The callback that suspension cancelled is stale and never runs.
+    lastCallback(1600);
+    expect(tickStat()).toBe('0/27');
+    expect(readout()).toBe('1.3s remaining');
+    expect(queue.size).toBe(0);
+
+    // Resuming twice runs again with exactly one frame armed.
+    game.resume();
+    game.resume();
+    expect(states()).toEqual(['idle', 'running', 'paused', 'running']);
+    expect(queue.size).toBe(1);
+
+    // The first frame after the suspension is a baseline, so the 7500ms the
+    // shift spent hidden is never replayed and the banked 750ms survives.
+    deliver(9000);
+    expect(tickStat()).toBe('0/27');
+    expect(readout()).toBe('1.3s remaining');
+    deliver(9250);
+    deliver(9500);
+    deliver(9750);
+    deliver(10000);
+    expect(tickStat()).toBe('0/27');
+
+    // One more quarter tick closes the bank and steps exactly once.
+    deliver(10250);
+    expect(tickStat()).toBe('1/27');
+    expect(readout()).toBe('2.0s remaining');
+
+    // Pausing then restarting lands on a fresh idle board, and resuming an
+    // idle board leaves it idle.
+    game.pause();
+    game.restart();
+    expect(states()).toEqual(['idle', 'running', 'paused', 'running', 'paused', 'idle']);
+    expect(queue.size).toBe(0);
+    const settled = states().length;
+    game.resume();
+    expect(states()).toHaveLength(settled);
+    expect(tickStat()).toBe('0/27');
+
+    // A shift left alone runs to its last playable tick, then halts at
+    // results and announces that phase once.
+    startButton.click();
+    expect(states().at(-1)).toBe('running');
+    let clock = 20000;
+    expect(deliver(clock)).toBe(true);
+    clock += 250;
+    for (let n = 0; n < 216; n += 1) {
+      expect(deliver(clock)).toBe(true);
+      clock += 250;
+    }
+    expect(tickStat()).toBe('27/27');
+    expect(states().at(-1)).toBe('results');
+    expect(states().filter((state) => state === 'results')).toHaveLength(1);
+    expect(queue.size).toBe(0);
+    expect(startButton.textContent).toBe('Retry');
+    expect(host.querySelector('[aria-live="polite"]').textContent).toBe(
+      'Dawn arrived with tickets still running. Score 0. Delivered 0. Late 0. Wrong 0. Unfinished 8.',
+    );
+    const results = events.filter((event) => event.type === 'game-result');
+    expect(results).toHaveLength(1);
+    expect(results[0].detail).toEqual({
+      name: 'switchyard',
+      mode: 'dusk',
+      stats: { outcome: 'timeout', score: 0, delivered: 0, late: 0, wrong: 0, unfinished: 8 },
+      best: null,
+    });
+
+    // A shift that never cleared records nothing, and the halted mount
+    // ignores a callback armed before it stopped.
+    expect(window.localStorage.getItem('arcade:switchyard:best:dusk')).toBe(null);
+    const halted = states().length;
+    lastCallback(30000);
+    expect(states()).toHaveLength(halted);
+    expect(queue.size).toBe(0);
+
+    // The manual pause is its own flag: it stacks with a host suspension
+    // and neither one lifts the other.
+    startButton.click();
+    expect(states().at(-1)).toBe('running');
+    pauseTap.click();
+    expect(states().at(-1)).toBe('paused');
+    expect(queue.size).toBe(0);
+    expect(pauseTap.textContent).toBe('Resume');
+    let counted = states().length;
+    game.pause();
+    expect(states()).toHaveLength(counted);
+    expect(pauseTap.textContent).toBe('Resume');
+    pauseTap.click();
+    expect(states()).toHaveLength(counted);
+    expect(pauseTap.textContent).toBe('Pause');
+    game.resume();
+    expect(states().at(-1)).toBe('running');
+    expect(queue.size).toBe(1);
+
+    // A reset clears the manual pause only: the host suspension survives it.
+    pauseTap.click();
+    expect(states().at(-1)).toBe('paused');
+    game.pause();
+    game.restart();
+    expect(states().at(-1)).toBe('idle');
+    expect(pauseTap.textContent).toBe('Pause');
+    startButton.click();
+    expect(states().at(-1)).toBe('paused');
+    game.resume();
+    expect(states().at(-1)).toBe('running');
+
+    // Disposal is idempotent: the observer disconnects, the panel and every
+    // listener go, and the host is handed back empty.
+    game.dispose();
+    game.dispose();
+    expect(observers[0].disconnected).toBe(true);
+    expect(host.childNodes).toHaveLength(0);
+    expect(queue.size).toBe(0);
+    counted = states().length;
+    startButton.click();
+    pauseTap.click();
+    expect(states()).toHaveLength(counted);
+    expect(intervals).not.toHaveBeenCalled();
+  } finally {
+    host.remove();
+    restore();
+    reducedMotion = false;
+  }
 });
