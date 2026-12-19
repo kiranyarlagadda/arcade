@@ -565,10 +565,12 @@ export function createView(container, onAction) {
     actionButtons.again.hidden = phase !== 'results';
     actionButtons.sound.hidden = false;
     actionButtons.sound.setAttribute('aria-pressed', String(model.sound !== false));
-    const showDecisionButtons = calibrating && candidate !== null;
-    actionButtons.retry.hidden = !showDecisionButtons;
-    actionButtons.use.hidden = !showDecisionButtons;
-    actionButtons.reset.hidden = !showDecisionButtons;
+    // Retry and Reset must survive an insufficient session so the player
+    // can still restart or save zero at the cutoff; only Use waits on a
+    // valid candidate.
+    actionButtons.retry.hidden = !calibrating;
+    actionButtons.use.hidden = !calibrating || candidate === null;
+    actionButtons.reset.hidden = !calibrating;
   };
 
   const dispose = () => {

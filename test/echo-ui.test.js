@@ -321,4 +321,193 @@ describe('echo ui', () => {
       element.remove();
     }
   });
+
+  it('ECHO-10 applies calibration to answers without moving the call', async () => {
+    // Stated preconditions: a focusable div, sound false and no
+    // AudioContext (happy-dom provides none, and the mount is never
+    // unlocked because sound stays off).
+    const host = document.createElement('div');
+    host.tabIndex = 0;
+    document.body.append(host);
+    host.focus();
+
+    // The frame clock: one queued callback per requestAnimationFrame,
+    // drained one frame per 20 ms. Every pulse offset from an origin is
+    // a multiple of 20, so boundaries land exactly; the clock is only
+    // moved directly while no frame is queued.
+    let clock = 0;
+    let frameCb = null;
+    let pending = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    vi.stubGlobal('requestAnimationFrame', (cb) => {
+      pending += 1;
+      frameCb = cb;
+      return pending;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {
+      pending = 0;
+      frameCb = null;
+    });
+    const drain = () => {
+      clock += 20;
+      const cb = frameCb;
+      frameCb = null;
+      if (cb) {
+        pending -= 1;
+        cb(clock);
+      }
+    };
+    const drainTo = (target) => {
+      while (clock < target) drain();
+    };
+
+    // Every lifecycle event the host would see, recorded for the
+    // no-game-ready and game-state assertions below.
+    const states = [];
+    const ready = [];
+    host.addEventListener('game-state', (event) => states.push(event.detail.state));
+    host.addEventListener('game-ready', (event) => ready.push(event.detail));
+
+    let game = null;
+    try {
+      const { create } = await import('../src/games/echo/index.js');
+      game = create({ container: host, params: { mode: 'grove', sound: false }, element: host });
+
+      // create mounts idle and emits no game-ready; the host owns that.
+      expect(ready).toEqual([]);
+      expect(states).toEqual(['idle']);
+      const $ = (selector) => host.querySelector(selector);
+      const click = (action) => $(`button[data-action="${action}"]`).click();
+      // Every tap drains the queued frames up to its instant first, so
+      // the frame clock never falls more than 20 ms behind the tap and
+      // no input ever meets a recovery gap.
+      const tap = (code, at) => {
+        drainTo(at);
+        host.dispatchEvent(synthetic('keydown', at, { code }));
+      };
+
+      // Calibration at 0: two lead beats, then taps 80 ms past each of
+      // the first six flash centers.
+      click('calibrate');
+      expect(states.at(-1)).toBe('running');
+      for (const at of [1280, 1880, 2480, 3080, 3680, 4280]) {
+        tap('KeyA', at);
+      }
+      // At 6000 the candidate freezes and the frames stop.
+      drainTo(6000);
+      expect(pending).toBe(0);
+      expect($('.echo-decision').textContent).toBe('Correction +80 ms');
+      expect($('.echo-decision').hidden).toBe(false);
+
+      // Use saves the correction in this instance; Play starts at 6100.
+      click('use');
+      expect(states.at(-1)).toBe('idle');
+      clock = 6100;
+      click('play');
+      expect(document.activeElement).toBe(host);
+      expect(states.at(-1)).toBe('countdown');
+
+      // The call opens at 7300: bird A sings exactly at the boundary.
+      drainTo(7280);
+      expect($('[data-bird="A"]').dataset.singing).toBe('false');
+      drain();
+      expect(clock).toBe(7300);
+      expect($('[data-bird="A"]').dataset.singing).toBe('true');
+
+      // The answer taps, each 80 ms past its center with the correction
+      // in force: three perfects and a clean apple. With no correction
+      // these same stamps would earn 280, not 400.
+      tap('KeyA', 13380);
+      tap('KeyS', 14580);
+      tap('KeyA', 15780);
+      expect(states.at(-1)).toBe('running');
+
+      // At 18100 the round commits: 400 points, three zero errors.
+      drainTo(18100);
+      expect($('.echo-score').textContent).toBe('Score 400 / 4800');
+      expect($('.echo-stat[data-stat="wrong"]').textContent).toBe('0');
+      expect($('.echo-stat[data-stat="missed"]').textContent).toBe('0');
+      expect($('.echo-stat[data-stat="extras"]').textContent).toBe('0');
+      // The three note error labels each read +0: the correction put every
+      // tap exactly on its center, not merely a clean score.
+      const errors = [...host.querySelectorAll('.echo-strip-actual .echo-cell-sub')]
+        .map((sub) => sub.textContent)
+        .filter((text) => text !== '');
+      expect(errors).toEqual(['+0', '+0', '+0']);
+      expect(pending).toBe(1);
+      expect(ready).toEqual([]);
+
+      // A 251 ms jump with no intermediate frames recovers: the review
+      // replays at 400 without rescoring, then round 2 opens at 19551
+      // with regular frames restored. drain advances the clock before it
+      // fires the queued frame, so it parks one tick short of the target.
+      clock = 18351 - 20;
+      drain();
+      expect(clock).toBe(18351);
+      expect(states.at(-1)).toBe('running');
+      expect($('.echo-score').textContent).toBe('Score 400 / 4800');
+      expect(pending).toBe(1);
+      drainTo(19551);
+      expect($('.echo-round').textContent).toBe('Round 2 / 8');
+      expect(pending).toBe(1);
+      // Regular frames restored: the next pulse boundary still lands.
+      drainTo(20751);
+      expect($('[data-bird="D"]').dataset.singing).toBe('true');
+    } finally {
+      game?.dispose();
+      vi.unstubAllGlobals();
+      host.remove();
+    }
+  });
+
+  it('ECHO-10 keeps retry and reset available when calibration samples fall short', () => {
+    // The gate above covers the six-sample path; this guards the
+    // insufficient one. At the 6000 ms cutoff a short session freezes no
+    // candidate, yet Retry and Reset must stay reachable so the player can
+    // still restart or save zero. Only Use waits on a valid correction.
+    const host = document.createElement('div');
+    document.body.append(host);
+    const onAction = vi.fn();
+    const view = createView(host, onAction);
+    try {
+      const root = host.firstElementChild;
+      const calibration = (times) => ({
+        mode: 'grove',
+        offset: 0,
+        origin: 0,
+        round: 0,
+        phase: 'calibrating',
+        elapsed: 6000,
+        attempts: [],
+        records: [],
+        stats: {
+          perfect: 0, good: 0, wrong: 0, missed: 0, extras: 0,
+          score: 0, apples: 0, crown: false,
+        },
+        times,
+      });
+      const button = (action) => root.querySelector(`button[data-action="${action}"]`);
+
+      // Three samples at the cutoff freeze no candidate: Use stays hidden
+      // while Retry and Reset remain on screen.
+      view.render(calibration([1280, 1880, 2480]));
+      expect(button('retry').hidden).toBe(false);
+      expect(button('reset').hidden).toBe(false);
+      expect(button('use').hidden).toBe(true);
+
+      // Both escapes still forward their actions to the host.
+      button('retry').click();
+      button('reset').click();
+      expect(onAction.mock.calls).toEqual([['retry'], ['reset']]);
+
+      // Six valid samples reveal Use beside the standing pair.
+      view.render(calibration([1280, 1880, 2480, 3080, 3680, 4280]));
+      expect(button('use').hidden).toBe(false);
+      expect(button('retry').hidden).toBe(false);
+      expect(button('reset').hidden).toBe(false);
+    } finally {
+      view.dispose();
+      host.remove();
+    }
+  });
 });
