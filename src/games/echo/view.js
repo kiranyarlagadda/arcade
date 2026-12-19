@@ -1,8 +1,8 @@
 /**
  * Echo Orchard orchard view. Builds the scoped light DOM once — HUD with
  * score, round, phase, apples and live counts, two aligned eight-cell
- * seed-pocket strips, four labelled SVG birds, the idle practice apple,
- * calibration flashes, a polite status region and the native pad buttons —
+ * seed-pocket strips, four labelled SVG birds, the idle forked-twig
+ * emblem, calibration flashes, a polite status region and the native pad buttons —
  * then paints each snapshot the host hands over. Reveals, singing marks
  * and flashes all derive from the elapsed milliseconds on the model; the
  * view keeps no clock of its own. Reduced motion removes transforms and
@@ -197,7 +197,7 @@ const CSS = [
   '.echo-pad:disabled{opacity:0.45;cursor:default;}',
   '.echo-pad svg{width:26px;height:22px;display:block;}',
   '.echo-practice{display:flex;align-items:center;gap:10px;}',
-  '.echo-practice-apple{width:40px;height:40px;}',
+  '.echo-emblem{width:40px;height:40px;}',
   '.echo-practice-stamps{display:inline-flex;gap:4px;}',
   '.echo-practice-stamps svg{width:14px;height:14px;display:block;}',
   '@media (prefers-reduced-motion:reduce){.echo-root *,.echo-root *::before,.echo-root *::after{animation:none !important;transition:none !important;}.echo-bird-sing{transform:none !important;}}',
@@ -294,9 +294,12 @@ export function createView(container, onAction) {
     '    </div>',
     '  </div>',
     '  <div class="echo-practice" hidden>',
-    '    <svg class="echo-practice-apple" viewBox="0 0 48 48" role="img" aria-label="Practice apple">',
-    '      <path d="M24 12 C16 12 10 18 10 26 C10 35 17 42 24 42 C31 42 38 35 38 26 C38 18 32 12 24 12 Z" fill="none" stroke="#eef1f8" stroke-width="2"></path>',
-    '      <path d="M24 12 C24 8 27 5 31 5 C31 9 28 12 24 12 Z" fill="none" stroke="#eef1f8" stroke-width="2"></path>',
+    '    <svg class="echo-emblem" viewBox="0 0 32 32" role="img" aria-label="Forked twig with two facing birds and a hollow apple">',
+    '      <path d="M16 27 C16 24.5 16 21.5 16 19 M16 19 C13 19 9.5 18 6 16.2 M16 19 C19 19 22.5 18 26 16.2" fill="none" stroke="#eef1f8" stroke-width="1.6" stroke-linecap="round"></path>',
+    '      <path d="M10 12 C8.8 10.4 7.6 9.4 6 9.4 C3.8 9.4 2 10.6 2 12 C2 13.4 3.8 14.6 6 14.6 C7.6 14.6 8.8 13.6 10 12 Z" fill="#ffb454"></path>',
+    '      <path d="M22 12 C23.2 10.4 24.4 9.4 26 9.4 C28.2 9.4 30 10.6 30 12 C30 13.4 28.2 14.6 26 14.6 C24.4 14.6 23.2 13.6 22 12 Z" fill="#5eead4"></path>',
+    '      <circle cx="16" cy="12" r="5" fill="none" stroke="#ffb454" stroke-width="1.5"></circle>',
+    '      <path d="M12.88 10.2 A3.6 3.6 0 0 1 19.12 10.2 M13.92 10.8 A2.4 2.4 0 0 1 18.08 10.8 M14.96 11.4 A1.2 1.2 0 0 1 17.04 11.4" fill="none" stroke="#eef1f8" stroke-width="1" stroke-linecap="round"></path>',
     '    </svg>',
     '    <span class="echo-practice-stamps" role="img" aria-label="No practice marks yet"></span>',
     '  </div>',
@@ -509,7 +512,7 @@ export function createView(container, onAction) {
       });
     }
 
-    // Idle practice apple with stamped breast marks.
+    // Idle practice row: the forked-twig emblem and stamped breast marks.
     const practice = Array.isArray(model.practice) ? model.practice : [];
     practiceEl.hidden = phase !== 'idle';
     if (phase === 'idle') {

@@ -79,6 +79,7 @@ export const GAMES = {
   apogee: () => import('./games/apogee.js'),
   switchyard: () => import('./games/switchyard.js'),
   undertow: () => import('./games/undertow.js'),
+  echo: () => import('./games/echo.js'),
 };
 
 export const GAME_NAMES = Object.keys(GAMES);

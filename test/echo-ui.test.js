@@ -45,6 +45,7 @@ describe('echo ui', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     root?.remove();
     root = undefined;
     pads = undefined;
@@ -819,6 +820,175 @@ describe('echo ui', () => {
       mountSpy.mockRestore();
       vi.unstubAllGlobals();
       host.remove();
+    }
+  });
+
+  it('ECHO-12 mounts through the registry and reports one harvest', async () => {
+    // Stated preconditions, as in tickets 10 and 11: the frame clock
+    // drained one queued callback per 20 ms, the clock moved directly
+    // only while no frame is queued, and both observers stay stubbed as
+    // chess-ui's dispose audit does. Every stubbed global is restored
+    // before the next test runs.
+    vi.restoreAllMocks();
+    const registry = await import('../src/index.js');
+    expect(registry.GAME_NAMES.filter((name) => name === 'echo')).toHaveLength(1);
+    expect(typeof registry.GAMES.echo).toBe('function');
+    const loaded = await registry.GAMES.echo();
+    expect(Object.keys(loaded).sort()).toEqual(['create', 'meta']);
+    expect(registry.GAME_INFO.echo.title).toBe('Echo Orchard');
+    expect(registry.GAME_INFO.echo.tag).toBe('rhythm');
+    expect(registry.GAME_INFO.echo.blurb).toBe(loaded.meta.blurb);
+
+    // The frame clock: one queued callback per requestAnimationFrame.
+    // The drain steps at most 20 ms so pulse boundaries land exactly,
+    // and lands exactly on off-grid instants like 105599.
+    let clock = 0;
+    let frameCb = null;
+    let pending = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    vi.stubGlobal('requestAnimationFrame', (cb) => {
+      pending += 1;
+      frameCb = cb;
+      return pending;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {
+      pending = 0;
+      frameCb = null;
+    });
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('IntersectionObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const drain = (step = 20) => {
+      clock += step;
+      const cb = frameCb;
+      frameCb = null;
+      if (cb) {
+        pending -= 1;
+        cb(clock);
+      }
+    };
+    const drainTo = (target) => {
+      while (clock < target) drain(Math.min(20, target - clock));
+    };
+    // Uncaptured macrotask turns let the host's mutation observer
+    // deliver an attribute change to the mount.
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    // The real host element, configured before it ever touches the page:
+    // name echo and a stringified sound are both attribute values the
+    // host coerces through the schema before the mount is built.
+    const el = document.createElement('arcade-game');
+    el.setAttribute('name', 'echo');
+    el.setAttribute('sound', 'false');
+    expect(el.game).toBe(null);
+
+    const results = [];
+    el.addEventListener('game-result', (event) => results.push(event));
+    const ready = new Promise((resolve) => {
+      el.addEventListener('game-ready', () => resolve(), { once: true });
+    });
+
+    try {
+      document.body.append(el);
+      await ready;
+
+      // The mount reads the muted sound off its attributes: the toggle
+      // renders unpressed, proving the string coerced to boolean false.
+      expect(
+        el.querySelector('[data-action="sound"]').getAttribute('aria-pressed'),
+      ).toBe('false');
+
+      // The idle scene carries the cartridge emblem the registry cannot:
+      // the spec's forked twig with two facing teardrop birds and a
+      // hollow apple between their beaks, seed marks cut into it.
+      const emblem = el.querySelector('.echo-emblem');
+      expect(emblem).not.toBeNull();
+      expect(emblem.getAttribute('viewBox')).toBe('0 0 32 32');
+      expect(emblem.getAttribute('aria-label')).toBe(
+        'Forked twig with two facing birds and a hollow apple',
+      );
+
+      // Tempo to dusk through the attribute: the host's mutation
+      // observer delivers it and the mount resets to idle; idle over
+      // idle publishes no state of its own.
+      el.setAttribute('mode', 'dusk');
+      await settle();
+      await settle();
+      expect(el.querySelector('[data-action="play"]').hidden).toBe(false);
+      expect(el.querySelector('.echo-score').textContent).toBe('Score 0 / 4800');
+
+      // Play opens the dusk run; the first call lands at pulse two,
+      // 840 ms after the run origin, and the count-in holds until then.
+      el.querySelector('[data-action="play"]').click();
+      drainTo(820);
+      expect(el.querySelector('[data-bird="A"]').dataset.singing).toBe('false');
+      drainTo(840);
+      expect(el.querySelector('[data-bird="A"]').dataset.singing).toBe('true');
+
+      // Restart clears the dusk run, removing the mode attribute
+      // returns the mount to the grove default, and the grove run
+      // re-anchors at a fresh run-relative zero.
+      el.game.restart();
+      el.removeAttribute('mode');
+      await settle();
+      await settle();
+      expect(el.querySelector('.echo-score').textContent).toBe('Score 0 / 4800');
+      clock = 0;
+      el.querySelector('[data-action="play"]').click();
+
+      // The grove answers: A at 7200 arrives by pointerdown plus the
+      // compatibility click that must not double-fire, S at 8400 and A
+      // at 9600 by scoped keyboard, each drained to its instant first
+      // so the stamp never runs ahead of the clock. Then silence for
+      // the remaining seven rows.
+      const padA = el.querySelector('[data-pad="A"]');
+      drainTo(7200);
+      padA.dispatchEvent(synthetic('pointerdown', 7200, { button: 0 }));
+      padA.dispatchEvent(synthetic('click', 7200, { detail: 1 }));
+      drainTo(8400);
+      el.dispatchEvent(synthetic('keydown', 8400, { code: 'KeyS' }));
+      drainTo(9600);
+      el.dispatchEvent(synthetic('keydown', 9600, { code: 'KeyA' }));
+
+      // One millisecond short of the end nothing reports; on the
+      // instant the eighth review closes, exactly one bubbling composed
+      // report carries the run's stats and the best this mount earned.
+      drainTo(105599);
+      expect(results).toHaveLength(0);
+      drainTo(105600);
+      expect(results).toHaveLength(1);
+      expect(results[0].bubbles).toBe(true);
+      expect(results[0].composed).toBe(true);
+      expect(results[0].detail).toEqual({
+        name: 'echo',
+        mode: 'grove',
+        stats: {
+          perfect: 3, good: 0, wrong: 0, missed: 37, extras: 0,
+          score: 400, apples: 1, crown: false,
+        },
+        best: 400,
+      });
+
+      // A redundant resume after the finish resurrects nothing, the
+      // clock runs past the end, and removing the element twice leaves
+      // exactly one result, no frames and no children behind.
+      el.game.resume();
+      drainTo(106000);
+      el.remove();
+      el.remove();
+      expect(results).toHaveLength(1);
+      expect(pending).toBe(0);
+      expect(el.childNodes).toHaveLength(0);
+      expect(el.game).toBe(null);
+    } finally {
+      el.remove();
     }
   });
 });
