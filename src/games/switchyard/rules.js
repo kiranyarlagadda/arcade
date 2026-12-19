@@ -228,10 +228,37 @@ function admit(draft) {
 }
 
 /**
+ * Close one tick against the board as it stands after admission. Jam
+ * counts consecutive fully occupied end boards, the filling tick
+ * included, and the first applicable reason is assigned exactly once:
+ * misroutes at two wrong exits, deadlock at three jammed boards, clear
+ * once delivered plus wrong equals the timetable length (one error is
+ * tolerated), and timeout at the last playable tick.
+ *
+ * @param {State} draft - the fresh draft; only it is mutated.
+ * @returns {State} the same draft.
+ */
+function finishTick(draft) {
+  draft.jam = draft.blocks.every((id) => id !== null) ? draft.jam + 1 : 0;
+  const sheet = schedule(draft.mode);
+  if (draft.wrong >= 2) {
+    draft.outcome = 'misroutes';
+  } else if (draft.jam >= 3) {
+    draft.outcome = 'deadlock';
+  } else if (draft.delivered + draft.wrong === sheet.tickets.length) {
+    draft.outcome = 'clear';
+  } else if (draft.tick >= sheet.limit) {
+    draft.outcome = 'timeout';
+  }
+  return draft;
+}
+
+/**
  * Advance the yard one tick. Trains move against the pre-step occupancy,
  * every train collected through an open point settles in A, B, C order,
- * and only then may one pending train claim an empty gate. A terminal
- * yard is returned unchanged.
+ * and only then may one pending train claim an empty gate. Jam and the
+ * terminal reason resolve against the finished board, never mid-tick. A
+ * terminal yard is returned unchanged.
  *
  * @param {State} s
  * @returns {State}
@@ -247,5 +274,5 @@ export function step(s) {
     settle(draft, station, id);
   }
   admit(draft);
-  return draft;
+  return finishTick(draft);
 }

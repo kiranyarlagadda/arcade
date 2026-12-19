@@ -538,3 +538,135 @@ it('caps the streak bonus at five but never caps the streak counter', () => {
   expect(after.score).toBe(250);
   expect(after.streak).toBe(8);
 });
+
+it('resolves the final board before choosing a terminal reason', () => {
+  // The whole end board, every point closed, three LOOP steps in a row
+  // from dusk tick 8: jam climbs 1, 2, 3 and only the third full end
+  // board carries the terminal reason, deadlock at tick 11.
+  const full = freezeYard({
+    ...initial('dusk'),
+    tick: 8,
+    blocks: [3, null, 2, 1],
+    launched: 3,
+    pending: true,
+  });
+
+  const firstLoop = step(full);
+  expect(firstLoop).not.toBe(full);
+  expect([firstLoop.tick, firstLoop.jam, firstLoop.outcome]).toEqual([9, 1, null]);
+  expect(firstLoop.blocks).toEqual([4, 3, 2, 1]);
+  expect(firstLoop.score).toBe(0);
+  // Train 3 vacates the gate for A, so pending ticket 4 (release 9) is
+  // admitted on the same tick: launched climbs to 4 and the request clears.
+  expect(firstLoop.launched).toBe(4);
+  expect(firstLoop.pending).toBe(false);
+
+  const secondLoop = step(firstLoop);
+  expect([secondLoop.tick, secondLoop.jam, secondLoop.outcome]).toEqual([10, 2, null]);
+  expect(secondLoop.blocks).toEqual([4, 3, 2, 1]);
+
+  const thirdLoop = step(secondLoop);
+  expect([thirdLoop.tick, thirdLoop.jam, thirdLoop.outcome]).toEqual([11, 3, 'deadlock']);
+  expect(thirdLoop.blocks).toEqual([4, 3, 2, 1]);
+
+  // The full-board snapshot at tick 10 with point B flipped open instead
+  // resolves the board first: train 4 settles at B as a misroute (ticket
+  // 4 wants C), the exit empties block B, so no end board fills, jam
+  // drops to 0 and the yard keeps running at score 0.
+  const flipped = freezeYard({ ...secondLoop, outMask: 2 });
+  const exitOnly = step(flipped);
+  expect(exitOnly).not.toBe(flipped);
+  expect([exitOnly.tick, exitOnly.jam, exitOnly.outcome]).toEqual([11, 0, null]);
+  expect(exitOnly.blocks).toEqual([4, 3, null, 1]);
+  expect(exitOnly.wrong).toBe(1);
+  expect(exitOnly.score).toBe(0);
+  expect(exitOnly.streak).toBe(0);
+
+  // Only the tick changes on that snapshot: dusk's last playable tick is
+  // 27, so tick 26 with jam already at 2 closes the third full end board
+  // and deadlocks at 27.
+  const lateFull = freezeYard({ ...secondLoop, tick: 26 });
+  const deadlockStep = step(lateFull);
+  expect(deadlockStep).not.toBe(lateFull);
+  expect([deadlockStep.tick, deadlockStep.jam, deadlockStep.outcome]).toEqual([27, 3, 'deadlock']);
+  expect(deadlockStep.blocks).toEqual([4, 3, 2, 1]);
+
+  // Jam 1 instead of 2 on that same snapshot: tick 27 fills no third end
+  // board, so the clock alone ends it — timeout with jam still at 2.
+  const lateJamOne = freezeYard({ ...secondLoop, tick: 26, jam: 1 });
+  const timeoutStep = step(lateJamOne);
+  expect([timeoutStep.tick, timeoutStep.jam, timeoutStep.outcome]).toEqual([27, 2, 'timeout']);
+  expect(timeoutStep.blocks).toEqual([4, 3, 2, 1]);
+
+  // Dusk tick 26, [–,8,–,–], launched 8, delivered 7, point A open:
+  // ticket 8 (due 21) settles six ticks late at r = −6, paying 10, and
+  // the whole timetable has left the yard — clear beats timeout.
+  const lastTicket = freezeYard({
+    ...initial('dusk'),
+    tick: 26,
+    blocks: [null, 8, null, null],
+    launched: 8,
+    delivered: 7,
+    outMask: 1,
+  });
+  const cleared = step(lastTicket);
+  expect([cleared.tick, cleared.outcome]).toEqual([27, 'clear']);
+  expect(cleared.score).toBe(10);
+  expect(cleared.delivered).toBe(8);
+  expect(cleared.late).toBe(1);
+  expect(cleared.wrong).toBe(0);
+
+  // One tolerated error on the way to clear: delivered 6 plus one wrong
+  // exit still finishes the timetable, so the yard clears.
+  const tolerated = freezeYard({
+    ...initial('dusk'),
+    tick: 26,
+    blocks: [null, 8, null, null],
+    launched: 8,
+    delivered: 6,
+    wrong: 1,
+    outMask: 1,
+  });
+  const clearedWithError = step(tolerated);
+  expect(clearedWithError.outcome).toBe('clear');
+  expect(clearedWithError.delivered).toBe(7);
+  expect(clearedWithError.wrong).toBe(1);
+
+  // Dusk, tick 26, [–,6,8,7], launched 8, delivered 4, wrong 1, score 90,
+  // every point open. Station order, no early return: ticket 6 (wants B)
+  // leaves A wrong and floors 90 to 15, ticket 8 (wants A) leaves B wrong
+  // and floors 15 to 0 — yet the tick keeps resolving — and ticket 7
+  // (wants C, due 21) then delivers six ticks late for 10, landing at 10.
+  // Two fresh wrongs on top of the standing one make misroutes the
+  // reason, ahead of the clear the same totals would allow, with nothing
+  // unfinished: 8 tickets, 5 delivered, 3 wrong.
+  const threeStations = freezeYard({
+    ...initial('dusk'),
+    tick: 26,
+    blocks: [null, 6, 8, 7],
+    launched: 8,
+    delivered: 4,
+    wrong: 1,
+    score: 90,
+    outMask: 7,
+  });
+  const resolved = step(threeStations);
+  expect([resolved.tick, resolved.outcome]).toEqual([27, 'misroutes']);
+  expect(resolved.blocks).toEqual([null, null, null, null]);
+  expect(resolved.wrong).toBe(3);
+  expect(resolved.delivered).toBe(5);
+  expect(resolved.late).toBe(1);
+  expect(resolved.score).toBe(10);
+  expect(resolved.streak).toBe(0);
+
+  // Once the reason is chosen every entry point is identity: the same
+  // object comes back from step, dispatch and each point flip.
+  for (const terminal of [thirdLoop, timeoutStep, cleared, clearedWithError, resolved]) {
+    expect(terminal.outcome).not.toBeNull();
+    expect(step(terminal)).toBe(terminal);
+    expect(command(terminal, 'dispatch')).toBe(terminal);
+    expect(command(terminal, 'A')).toBe(terminal);
+    expect(command(terminal, 'B')).toBe(terminal);
+    expect(command(terminal, 'C')).toBe(terminal);
+  }
+});
