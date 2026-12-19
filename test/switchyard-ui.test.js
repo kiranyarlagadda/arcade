@@ -547,3 +547,326 @@ it('preserves fractional time without replaying hidden time', () => {
     reducedMotion = false;
   }
 });
+
+// The SWITCHYARD-09 gate: taps and keys drive the same yard, the manual
+// pause survives a host suspension, and no key ever escapes its own host.
+it('matches taps to keyboard and keeps manual pause across host resume', () => {
+  reducedMotion = true;
+
+  // happy-dom ships no storage, so the gate installs its own stand-in and
+  // states the record key it starts from: empty.
+  const records = new Map();
+  const realStorage = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => records.get(key) ?? null,
+      setItem: (key, value) => records.set(key, String(value)),
+      removeItem: (key) => records.delete(key),
+    },
+  });
+  window.localStorage.removeItem('arcade:switchyard:best:dusk');
+  expect(window.localStorage.getItem('arcade:switchyard:best:dusk')).toBe(null);
+
+  // Every observer instance is recorded so the gate can count them.
+  const observers = [];
+  const realResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+
+    observe(target) {
+      this.targets.push(target);
+    }
+
+    unobserve() {}
+
+    disconnect() {
+      this.disconnected = true;
+      this.targets = [];
+    }
+  };
+
+  // Frames are queued by id and delivered one timestamp at a time.
+  const queue = new Map();
+  let nextFrameId = 0;
+  let lastCallback = null;
+  const realRequestFrame = globalThis.requestAnimationFrame;
+  const realCancelFrame = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => {
+    nextFrameId += 1;
+    queue.set(nextFrameId, callback);
+    lastCallback = callback;
+    return nextFrameId;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    queue.delete(id);
+  };
+  const intervals = vi.spyOn(globalThis, 'setInterval');
+
+  function restore() {
+    globalThis.ResizeObserver = realResizeObserver;
+    globalThis.requestAnimationFrame = realRequestFrame;
+    globalThis.cancelAnimationFrame = realCancelFrame;
+    if (realStorage === undefined) {
+      delete window.localStorage;
+    } else {
+      Object.defineProperty(window, 'localStorage', realStorage);
+    }
+    intervals.mockRestore();
+  }
+
+  /** Deliver the one outstanding frame; false when none is armed. */
+  function deliver(timestamp) {
+    const armed = [...queue.entries()];
+    if (armed.length !== 1) {
+      return false;
+    }
+    const [id, callback] = armed[0];
+    queue.delete(id);
+    callback(timestamp);
+    return true;
+  }
+
+  /** Send one keydown at `target` and hand back the event for inspection. */
+  function keydown(target, key, init) {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  function makeHost() {
+    const host = document.createElement('div');
+    host.tabIndex = 0;
+    document.body.append(host);
+    return host;
+  }
+
+  function track(host) {
+    const seen = [];
+    for (const type of ['game-state', 'game-result']) {
+      host.addEventListener(type, (event) => seen.push({ type, detail: event.detail }));
+    }
+    return seen;
+  }
+
+  const statesOf = (seen) => seen.filter((event) => event.type === 'game-state').map((event) => event.detail.state);
+  const pointOf = (host, name) => host.querySelector(`[data-point="${name}"]`).textContent;
+  const statOf = (host, name) => host.querySelector(`[data-stat="${name}"]`).textContent;
+  const engineIds = (host) =>
+    [...host.querySelectorAll('[data-engine]')].map((engine) => Number(engine.getAttribute('data-engine')));
+  const ticketIds = (host) =>
+    [...host.querySelectorAll('[data-ticket]')].map((card) => Number(card.dataset.ticket));
+  const socketIds = (host) =>
+    [...host.querySelectorAll('[data-blocked]')].map((socket) => socket.getAttribute('data-id'));
+
+  // Three hosts, all connected and focusable before any mount is built.
+  const host1 = makeHost();
+  const host2 = makeHost();
+  const host3 = makeHost();
+  const seen1 = track(host1);
+  const seen2 = track(host2);
+  const seen3 = track(host3);
+  const mounts = [];
+
+  try {
+    // ── Keyboard flow on a fresh, focused dusk mount ────────────────────
+    host1.focus();
+    expect(document.activeElement).toBe(host1);
+    const game1 = create({ container: host1, params: { mode: 'dusk', sound: false }, element: host1 });
+    mounts.push(game1);
+    expect(statesOf(seen1)).toEqual(['idle']);
+    expect(queue.size).toBe(0);
+
+    // Enter starts the idle shift; Space dispatches the head ticket.
+    keydown(host1, 'Enter');
+    expect(statesOf(seen1)).toEqual(['idle', 'running']);
+    expect(queue.size).toBe(1);
+    keydown(host1, ' ');
+    expect(statesOf(seen1)).toEqual(['idle', 'running']);
+
+    // The manual pause is its own flag: P pauses during the run, a host
+    // suspension stacks on top, and resuming the host never lifts the
+    // manual pause. Space in the paused yard is ignored outright — no
+    // frame arms and the pending request survives untouched.
+    keydown(host1, 'p');
+    expect(statesOf(seen1)).toEqual(['idle', 'running', 'paused']);
+    expect(queue.size).toBe(0);
+    game1.pause();
+    expect(statesOf(seen1)).toEqual(['idle', 'running', 'paused']);
+    game1.resume();
+    expect(statesOf(seen1)).toEqual(['idle', 'running', 'paused']);
+    keydown(host1, ' ');
+    expect(statesOf(seen1)).toEqual(['idle', 'running', 'paused']);
+    expect(queue.size).toBe(0);
+    keydown(host1, 'p');
+    expect(statesOf(seen1)).toEqual(['idle', 'running', 'paused', 'running']);
+    expect(queue.size).toBe(1);
+
+    // A baseline frame, then sixteen quarter-second frames: two whole
+    // ticks pass, the pending ticket launched at tick 1 — proof the
+    // paused Space never touched it — and rides on to A by tick 2.
+    expect(deliver(0)).toBe(true);
+    let clock = 0;
+    for (let n = 0; n < 16; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    expect(statOf(host1, 'tick')).toBe('2/27');
+    expect(socketIds(host1)).toEqual([null, '1', null, null]);
+    expect(engineIds(host1)).toEqual([1]);
+
+    // 1 flips point A open; a held repeat of 1 is ignored, so A stays OUT.
+    keydown(host1, '1');
+    expect(pointOf(host1, 'A')).toBe('OUT');
+    keydown(host1, '1', { repeat: true });
+    expect(pointOf(host1, 'A')).toBe('OUT');
+
+    // A modified key and an already-handled event are ignored too.
+    keydown(host1, '1', { ctrlKey: true });
+    expect(pointOf(host1, 'A')).toBe('OUT');
+    const handled = new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true });
+    handled.preventDefault();
+    host1.dispatchEvent(handled);
+    expect(pointOf(host1, 'B')).toBe('LOOP');
+
+    // Eight more frames close the tick: ticket 1 leaves through A on
+    // time and banks 110.
+    for (let n = 0; n < 8; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    expect(statOf(host1, 'tick')).toBe('3/27');
+    expect(statOf(host1, 'score')).toBe('110');
+    expect(statOf(host1, 'streak')).toBe('1');
+    expect(engineIds(host1)).toEqual([]);
+
+    // ── Tap flow on a second fresh mount must match board and HUD ──────
+    // The first mount is suspended only to hand the frame queue over.
+    game1.pause();
+    const game2 = create({ container: host2, params: { mode: 'dusk', sound: false }, element: host2 });
+    mounts.push(game2);
+    expect(statesOf(seen2)).toEqual(['idle']);
+    const startButton2 = [...host2.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === 'Start',
+    );
+    expect(startButton2).toBeDefined();
+    startButton2.click();
+    expect(statesOf(seen2)).toEqual(['idle', 'running']);
+    host2.querySelector('[data-action="dispatch"]').click();
+    expect(statesOf(seen2)).toEqual(['idle', 'running']);
+    expect(deliver(0)).toBe(true);
+    clock = 0;
+    for (let n = 0; n < 16; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    expect(statOf(host2, 'tick')).toBe('2/27');
+    expect(socketIds(host2)).toEqual([null, '1', null, null]);
+
+    // A pointerdown alone must never flip a point: only the click acts.
+    host2.querySelector('[data-action="A"]').dispatchEvent(
+      new Event('pointerdown', { bubbles: true }),
+    );
+    expect(pointOf(host2, 'A')).toBe('LOOP');
+
+    host2.querySelector('[data-action="A"]').click();
+    expect(pointOf(host2, 'A')).toBe('OUT');
+    for (let n = 0; n < 8; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    expect(statOf(host2, 'tick')).toBe('3/27');
+    expect(statOf(host2, 'score')).toBe('110');
+    expect(statOf(host2, 'streak')).toBe('1');
+    expect(engineIds(host2)).toEqual([]);
+
+    // Equivalent board and HUD across the two mounts, stat for stat.
+    for (const name of ['tick', 'score', 'streak']) {
+      expect(statOf(host2, name)).toBe(statOf(host1, name));
+    }
+    expect(socketIds(host2)).toEqual(socketIds(host1));
+    expect(pointOf(host2, 'A')).toBe(pointOf(host1, 'A'));
+    expect(pointOf(host2, 'B')).toBe(pointOf(host1, 'B'));
+    expect(pointOf(host2, 'C')).toBe(pointOf(host1, 'C'));
+    expect(engineIds(host2)).toEqual(engineIds(host1));
+    expect(ticketIds(host2)).toEqual(ticketIds(host1));
+
+    // ── Keys stay inside their own host ─────────────────────────────────
+    // Focus sits on host2 and 1 flips its point while the shift runs;
+    // the suspended first mount neither sees the key nor moves.
+    host2.focus();
+    expect(document.activeElement).toBe(host2);
+    keydown(host2, '1');
+    expect(pointOf(host2, 'A')).toBe('LOOP');
+    expect(pointOf(host1, 'A')).toBe('OUT');
+    expect(statesOf(seen1)).toEqual(['idle', 'running', 'paused', 'running', 'paused']);
+    // A keydown outside every host is a stranger: nothing anywhere acts.
+    const stranger = keydown(document.body, 'Enter');
+    expect(stranger.defaultPrevented).toBe(false);
+    expect(statesOf(seen2)).toEqual(['idle', 'running']);
+    expect(statOf(host2, 'tick')).toBe('3/27');
+    expect(statOf(host1, 'tick')).toBe('3/27');
+
+    // ── Native Space on a focused button keeps its own activation ──────
+    // A third fresh mount starts clean so the gate can watch the gate
+    // block stay empty: the Space below must never arm a dispatch.
+    game2.pause();
+    const game3 = create({ container: host3, params: { mode: 'dusk', sound: false }, element: host3 });
+    mounts.push(game3);
+    host3.focus();
+    keydown(host3, 'Enter');
+    expect(statesOf(seen3)).toEqual(['idle', 'running']);
+    const flipA = host3.querySelector('[data-action="A"]');
+    flipA.focus();
+    expect(document.activeElement).toBe(flipA);
+    const spaceEvent = keydown(flipA, ' ');
+    // The button keeps its native Space: the key is not consumed, and the
+    // browser click it fires is the only thing that acts.
+    expect(spaceEvent.defaultPrevented).toBe(false);
+    expect(pointOf(host3, 'A')).toBe('LOOP');
+    flipA.click();
+    expect(pointOf(host3, 'A')).toBe('OUT');
+    // One whole tick passes with no dispatch ever armed: the gate stays
+    // empty, so the stray Space armed nothing.
+    expect(deliver(0)).toBe(true);
+    clock = 0;
+    for (let n = 0; n < 8; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    expect(statOf(host3, 'tick')).toBe('1/27');
+    expect(socketIds(host3)).toEqual([null, null, null, null]);
+    expect(engineIds(host3)).toEqual([]);
+
+    // ── Mode changes: dawn clears, the same mode preserves ─────────────
+    // A changed shift clears to a fresh idle board at the new limit,
+    // while re-sending the mode already in play keeps the yard.
+    game1.setParams({ mode: 'dawn' });
+    expect(statesOf(seen1).at(-1)).toBe('idle');
+    expect(statOf(host1, 'tick')).toBe('0/41');
+    expect(statOf(host1, 'score')).toBe('0');
+    const settled2 = statesOf(seen2).length;
+    game2.setParams({ mode: 'dusk' });
+    expect(statesOf(seen2)).toHaveLength(settled2);
+    expect(statOf(host2, 'tick')).toBe('3/27');
+    expect(statOf(host2, 'score')).toBe('110');
+
+    // Disposal takes every listener and observer with it.
+    for (const game of mounts) {
+      game.dispose();
+    }
+    expect(observers.every((observer) => observer.disconnected)).toBe(true);
+    expect(intervals).not.toHaveBeenCalled();
+  } finally {
+    for (const host of [host1, host2, host3]) {
+      host.remove();
+    }
+    restore();
+    reducedMotion = false;
+  }
+});

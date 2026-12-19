@@ -157,6 +157,7 @@ export function create({ container, params = {}, element } = {}) {
   const startButton = document.createElement('button');
   startButton.type = 'button';
   startButton.className = 'switchyard-start';
+  startButton.dataset.action = 'start';
   startButton.textContent = 'Start';
   bar.append(startButton);
   const live = document.createElement('p');
@@ -324,16 +325,86 @@ export function create({ container, params = {}, element } = {}) {
     paint();
   }
 
-  function onPanelClick(event) {
+  /**
+   * The action one keydown drives, or null when the key is not ours to
+   * take. Repeats, modified keys and an Enter or Space landing on a
+   * focused button all belong to someone else; M and the sound toggle
+   * stay reserved for a later ticket.
+   * @param {KeyboardEvent} event
+   * @returns {string|null}
+   */
+  function actionForKey(event) {
+    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+      return null;
+    }
+    const target = event.target;
+    if (
+      target !== null &&
+      typeof target.closest === 'function' &&
+      target.closest('button') !== null &&
+      (event.key === 'Enter' || event.key === ' ')
+    ) {
+      return null;
+    }
+    switch (event.key) {
+      case 'Enter':
+        return phase === 'idle' || phase === 'results' ? 'start' : null;
+      case ' ':
+        return phase === 'running' ? 'dispatch' : null;
+      case '1':
+        return phase === 'running' ? 'A' : null;
+      case '2':
+        return phase === 'running' ? 'B' : null;
+      case '3':
+        return phase === 'running' ? 'C' : null;
+      case 'p':
+      case 'P':
+        return phase === 'running' || phase === 'paused' ? 'pause' : null;
+      default:
+        return null;
+    }
+  }
+
+  /** Run one action, whether it arrived as a key or as a tap. */
+  function activate(action) {
+    if (action === 'start') {
+      start();
+      return;
+    }
+    if (action === 'pause') {
+      togglePause();
+      return;
+    }
+    act(action);
+  }
+
+  // One delegated click listener covers the start button and every panel
+  // control; the keydown listener below is the only keyboard edge.
+  function onRootClick(event) {
     const button = event.target.closest('button[data-action]');
     if (button === null) {
       return;
     }
-    if (button.dataset.action === 'pause') {
-      togglePause();
+    activate(button.dataset.action);
+    // The keys live on the host, so focus goes back to it after a tap.
+    host.focus();
+  }
+
+  function onKeydown(event) {
+    if (disposed || event.defaultPrevented) {
       return;
     }
-    act(button.dataset.action);
+    // A key only counts while focus sits inside this host.
+    const active = document.activeElement;
+    if (active !== null && !host.contains(active)) {
+      return;
+    }
+    const action = actionForKey(event);
+    if (action === null) {
+      return;
+    }
+    event.preventDefault();
+    activate(action);
   }
 
   function resize() {
@@ -344,8 +415,8 @@ export function create({ container, params = {}, element } = {}) {
     paint();
   }
 
-  startButton.addEventListener('click', start);
-  panel.root.addEventListener('click', onPanelClick);
+  root.addEventListener('click', onRootClick);
+  host.addEventListener('keydown', onKeydown);
   const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
   observer?.observe(container);
 
@@ -391,8 +462,8 @@ export function create({ container, params = {}, element } = {}) {
       disposed = true;
       cancelFrame();
       observer?.disconnect();
-      startButton.removeEventListener('click', start);
-      panel.root.removeEventListener('click', onPanelClick);
+      root.removeEventListener('click', onRootClick);
+      host.removeEventListener('keydown', onKeydown);
       panel.dispose();
       root.remove();
     },
