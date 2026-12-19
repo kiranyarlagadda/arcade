@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest';
 
-import { schedule, initial, command } from '../src/games/switchyard/rules.js';
+import { schedule, initial, command, step } from '../src/games/switchyard/rules.js';
 
 // Freezes a yard and its blocks so an accidental mutation inside a test throws.
 function freezeYard(yard) {
@@ -294,4 +294,100 @@ it('flips points that already carry a train', () => {
   const opening = command(loaded, 'B');
   expect(opening.outMask).toBe(7);
   expect(opening.blocks).toEqual([null, 1, null, null]);
+});
+
+it('routes against old occupancy before admitting one pending train', () => {
+  // Tick 6, [2,1,–,–], launched 2, pending, A open. Train 1 leaves through
+  // A while train 2 holds the gate: routing reads the old occupancy, so
+  // train 2 does not follow the exiting train into the vacated block.
+  const yard = freezeYard({
+    ...initial('dusk'),
+    tick: 6,
+    blocks: [2, 1, null, null],
+    launched: 2,
+    pending: true,
+    outMask: 1,
+  });
+
+  const afterFirst = step(yard);
+  expect(afterFirst).not.toBe(yard);
+  expect(afterFirst.tick).toBe(7);
+  expect(afterFirst.blocks).toEqual([2, null, null, null]);
+  expect(afterFirst.launched).toBe(2);
+  expect(afterFirst.pending).toBe(true);
+  expect(afterFirst.outMask).toBe(1);
+
+  // The gate frees up, so the pending ticket 3 (release 7) is admitted.
+  const afterSecond = step(afterFirst);
+  expect(afterSecond.tick).toBe(8);
+  expect(afterSecond.blocks).toEqual([3, 2, null, null]);
+  expect(afterSecond.launched).toBe(3);
+  expect(afterSecond.pending).toBe(false);
+  expect(afterSecond.outMask).toBe(1);
+
+  // Physical movement only: the exiting train is not settled yet.
+  expect(afterSecond.score).toBe(0);
+  expect(afterSecond.streak).toBe(0);
+  expect(afterSecond.delivered).toBe(0);
+  expect(afterSecond.late).toBe(0);
+  expect(afterSecond.wrong).toBe(0);
+  expect(afterSecond.jam).toBe(0);
+  expect(afterSecond.outcome).toBeNull();
+
+  // The frozen input survives both steps untouched.
+  expect(yard.tick).toBe(6);
+  expect(yard.blocks).toEqual([2, 1, null, null]);
+  expect(yard.pending).toBe(true);
+  expect(yard.launched).toBe(2);
+
+  // Independently at tick 4, [–,–,–,1], launched 1: the request arms for
+  // ticket 2, then C wins the gate before admission can fire.
+  const waiting = freezeYard({
+    ...initial('dusk'),
+    tick: 4,
+    blocks: [null, null, null, 1],
+    launched: 1,
+  });
+  const requested = freezeYard(command(waiting, 'dispatch'));
+  expect(requested.tick).toBe(4);
+  expect(requested.pending).toBe(true);
+  expect(requested.blocks).toEqual([null, null, null, 1]);
+
+  const moved = freezeYard(step(requested));
+  expect(moved.tick).toBe(5);
+  expect(moved.blocks).toEqual([1, null, null, null]);
+  expect(moved.pending).toBe(true);
+  expect(moved.launched).toBe(1);
+
+  // Cancelled, the next step rolls the train Gate -> B.
+  const cancelled = freezeYard(command(moved, 'dispatch'));
+  expect(cancelled.pending).toBe(false);
+  const afterCancel = freezeYard(step(cancelled));
+  expect(afterCancel.tick).toBe(6);
+  expect(afterCancel.blocks).toEqual([null, 1, null, null]);
+  expect(afterCancel.launched).toBe(1);
+  expect(afterCancel.pending).toBe(false);
+
+  for (const original of [yard, waiting, requested, moved, cancelled, afterCancel]) {
+    expect(Object.isFrozen(original)).toBe(true);
+    expect(Object.isFrozen(original.blocks)).toBe(true);
+  }
+});
+
+it.each([
+  ['a train never moves twice in one step', { tick: 0, launched: 1, blocks: [1, null, null, null] }, [null, 1, null, null]],
+  ['a full board never rotates', { tick: 0, launched: 4, blocks: [1, 2, 3, 4] }, [1, 2, 3, 4]],
+  ['a train does not follow an exiting train', { tick: 0, launched: 2, blocks: [1, 2, null, null], outMask: 1 }, [1, null, null, null]],
+  ['an incoming train is not ejected from the gate', { tick: 0, launched: 0, pending: true, blocks: [null, null, null, null] }, [1, null, null, null]],
+])('%s', (name, overrides, expected) => {
+  const yard = freezeYard({ ...initial('dusk'), ...overrides });
+  const after = step(yard);
+  expect(after.tick).toBe(1);
+  expect(after.blocks).toEqual(expected);
+  expect(yard.blocks).toEqual(overrides.blocks);
+});
+
+it.each(['misroutes', 'deadlock', 'clear', 'timeout'])('returns a terminal yard %s unchanged', (outcome) => {
+  const done = freezeYard({ ...initial('dusk'), tick: 4, launched: 1, outcome });
+  expect(step(done)).toBe(done);
 });

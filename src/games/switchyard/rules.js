@@ -142,3 +142,74 @@ export function command(state, action) {
   }
   return { ...state, outMask: state.outMask ^ bit };
 }
+
+/**
+ * Route every train against the occupancy the yard held before the step.
+ * A train sitting at an open point (A, B, or C) leaves through it and is
+ * reported in the exits list; every other train advances one block
+ * clockwise, but only into a block the OLD occupancy left empty. Nothing
+ * moves twice, a full board never rotates, and no train follows another
+ * into a freshly vacated block.
+ *
+ * @param {State} s
+ * @returns {{ blocks: (number|null)[], exits: Array<[number, number]> }}
+ */
+function route(s) {
+  const old = s.blocks;
+  const next = [null, null, null, null];
+  const exits = [];
+  for (let i = 0; i < 4; i += 1) {
+    const id = old[i];
+    if (id === null) {
+      continue;
+    }
+    if (i > 0 && (s.outMask & (1 << (i - 1))) !== 0) {
+      exits.push([i, id]);
+      continue;
+    }
+    const j = (i + 1) % 4;
+    next[old[j] === null ? j : i] = id;
+  }
+  return { blocks: next, exits };
+}
+
+/**
+ * Admit one pending train into an empty gate. Routing runs first, so a
+ * train arriving from C claims the gate before any admission, and the
+ * request only fires once the oldest unlaunched ticket has released.
+ *
+ * @param {State} draft
+ */
+function admit(draft) {
+  if (!draft.pending || draft.blocks[0] !== null) {
+    return;
+  }
+  const head = schedule(draft.mode).tickets[draft.launched];
+  if (head === undefined || head.release > draft.tick) {
+    return;
+  }
+  draft.blocks[0] = draft.launched + 1;
+  draft.launched += 1;
+  draft.pending = false;
+}
+
+/**
+ * Advance the yard one tick. Trains move against the pre-step occupancy,
+ * then one pending train may claim an empty gate. Exits collected during
+ * routing are settled starting with SWITCHYARD-04; until then a train
+ * leaving through an open point simply drops out of the blocks. A
+ * terminal yard is returned unchanged.
+ *
+ * @param {State} s
+ * @returns {State}
+ */
+export function step(s) {
+  if (s.outcome !== null) {
+    return s;
+  }
+  const draft = { ...s, tick: s.tick + 1 };
+  const routed = route(s);
+  draft.blocks = routed.blocks;
+  admit(draft);
+  return draft;
+}
