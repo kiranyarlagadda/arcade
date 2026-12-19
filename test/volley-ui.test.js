@@ -454,6 +454,33 @@ describe('volley view', () => {
     }
   });
 
+  it('keeps the full hook cue readable on phones and switches back to canvas on resize', () => {
+    const stub = stubContext();
+    HTMLCanvasElement.prototype.getContext = () => stub.ctx;
+    const view = createView(mount());
+    const state = newMatch({ mode: 'local', level: 'normal', target: 5 });
+    const text = 'Catch the stripe · Tap a hook · Bend after halfway';
+    const cue = view.element.querySelector('.volley-cue');
+    try {
+      for (const [width, height] of [[193, 119], [259, 162], [600, 400]]) {
+        view.canvas.getBoundingClientRect = () => ({ width, height });
+        view.resize();
+        stub.calls.length = 0;
+        view.draw(state);
+        const painted = callsOf(stub.calls, 'fillText').some(call => call.args[0] === text);
+        expect(painted).toBe(width === 600);
+        expect(cue.hidden).toBe(painted);
+        if (!painted) {
+          expect(cue.textContent).toBe(text);
+          view.draw({ ...state, curves: [1, 0], longest: 4 });
+          expect(cue.textContent).toBe('Longest 4');
+        }
+      }
+    } finally {
+      view.dispose();
+    }
+  });
+
   it('inverts letterboxing without applying device scale twice', () => {
     // --- a 900x400 CSS box at left 10 top 20 on a DPR 3 host
     const rect = { left: 10, top: 20, width: 900, height: 400 };

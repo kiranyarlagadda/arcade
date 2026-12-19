@@ -145,6 +145,7 @@ export function create({ container, params = {}, element } = {}) {
   const selects = [...view.element.querySelectorAll('select')];
   const soundButton = view.element.querySelector('[data-action=sound]');
   const pauseButton = view.element.querySelector('[data-action=pause]');
+  const rightHooks = view.element.querySelectorAll('[data-action^="right-"]');
   let observer = null;
   let rafId = null;
   let last = null;
@@ -182,6 +183,7 @@ export function create({ container, params = {}, element } = {}) {
   function reflect() {
     const data = view.element.dataset;
     data.mode = current.mode;
+    for (const button of rightHooks) button.hidden = current.mode === 'solo';
     data.level = current.level;
     data.target = String(current.target);
     data.sound = String(current.sound);

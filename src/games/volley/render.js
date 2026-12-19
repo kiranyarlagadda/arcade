@@ -121,6 +121,11 @@ const VIEW_CSS = `
 .volley-view [data-action=serve],.volley-view button:active { background:#ffb454; color:#0e1118 }
 .volley-view button[aria-pressed=true] { border-color:#5eead4; color:#5eead4 }
 .volley-view :is(button,select):focus-visible { outline:2px solid #5eead4; outline-offset:1px }
+/* Use the whole width below the paddles when the canvas text would shrink. */
+.volley-view .volley-cue {
+  grid-area:1/1/3/-1; align-self:end; margin-bottom:-3px; text-align:center; pointer-events:none;
+  font:12px/12px Arial,sans-serif; white-space:nowrap;
+}
 .volley-view .volley-status { grid-area:3/1/4/-1; margin:0; text-align:center; line-height:18px; color:#ffb454 }
 @container (max-width:370px) {
   .volley-view button,.volley-view select { font-size:11px }
@@ -344,13 +349,18 @@ function paintHud(ctx, state) {
 }
 
 /** Keep teaching the hook until either side actually spends one. */
-function paintBand(ctx, state) {
+function paintBand(ctx, state, cue) {
   const opening = state.curves[0] === 0 && state.curves[1] === 0;
-  ctx.font = `18px ${MONO}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#eef1f8';
-  ctx.fillText(opening ? CUE : `Longest ${state.longest}`, FRAME_W / 2, FRAME_H - 20);
+  const text = opening ? CUE : `Longest ${state.longest}`;
+  if (!cue.hidden) {
+    if (cue.textContent !== text) cue.textContent = text;
+  } else {
+    ctx.font = `18px ${MONO}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#eef1f8';
+    ctx.fillText(text, FRAME_W / 2, FRAME_H - 20);
+  }
   if (state.phase === 'idle' || (state.phase === 'countdown' && !state.scores[0] && !state.scores[1])) {
     // Opening serve arrives at y=120, independent of the human paddle.
     ctx.fillStyle = PALETTE.left;
@@ -420,7 +430,10 @@ export function createView(container) {
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
 
-  root.append(style, canvas, menuRow, actionRow, status);
+  const cue = document.createElement('span');
+  cue.className = 'volley-cue';
+  cue.hidden = true;
+  root.append(style, canvas, menuRow, actionRow, status, cue);
   container.append(root);
 
   let fit = fitFor(0, 0);
@@ -447,6 +460,7 @@ export function createView(container) {
   function resize() {
     const rect = canvas.getBoundingClientRect();
     fit = fitFor(rect.width, rect.height);
+    cue.hidden = !fit.scale || 18 * fit.scale >= 12;
     if (fit.width > 0 && fit.height > 0) {
       canvas.width = fit.backingWidth;
       canvas.height = fit.backingHeight;
@@ -500,7 +514,7 @@ export function createView(container) {
 
     paintSeam(ctx, state, decoration, reduced);
     paintHud(ctx, state);
-    paintBand(ctx, state);
+    paintBand(ctx, state, cue);
     if (!reduced) {
       paintTrail(ctx, decoration.trail);
       paintGlow(ctx, ball, decoration.glow);

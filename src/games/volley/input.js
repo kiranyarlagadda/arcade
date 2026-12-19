@@ -80,6 +80,7 @@ export function bindInput(element, court, options) {
     const name = event.currentTarget.dataset.action;
     if (hooks[name]) queueTap(...hooks[name]);
     else options.action(name);
+    if (name === 'serve' && !disposed) element.focus({ preventScroll: true });
   }
 
   for (const button of buttons) button.addEventListener('click', onClick);
