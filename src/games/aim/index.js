@@ -212,6 +212,9 @@ export function create({ container, params, element }) {
     targets: explicitTargets ? initial('targets') : (MODE_TARGET_DEFAULT[initial('mode')] ?? initial('targets')),
   };
 
+  // Keep one set of rules through countdown, play, pause and the results screen.
+  let nextRun = current;
+
   const canvas = document.createElement('canvas');
   canvas.style.position = 'absolute';
   canvas.style.inset = '0';
@@ -498,16 +501,21 @@ export function create({ container, params, element }) {
     }
   }
 
-  function startCountdown() {
+  function startCountdown(event) {
     stopRaf();
+    current = nextRun;
+    inputModeForRun = decideInputMode(event);
+    lockPaused = false;
+    resumeTo = null;
     effects = [];
-    layout();
     liveTargets = [];
     state = 'countdown';
     countdownElapsedMs = 0;
-    lastFrameTime = null;
+    layout();
     emitState();
     startRaf();
+    if (inputModeForRun === 'raw') requestLock();
+    else releaseLockIfHeld();
   }
 
   function startRun() {
@@ -580,26 +588,20 @@ export function create({ container, params, element }) {
     } catch {
       coarse = false;
     }
-    const touch = e.pointerType === 'touch' || coarse;
+    const touch = e?.pointerType === 'touch' || coarse;
     if (touch) return 'cursor';
     return current.input === 'raw' ? 'raw' : 'cursor';
   }
 
-  function requestLock() {
+  async function requestLock() {
     try {
-      const result = canvas.requestPointerLock({ unadjustedMovement: true });
-      result?.catch?.(() => {
-        try {
-          canvas.requestPointerLock();
-        } catch {
-          // Pointer lock unsupported here; the run continues in cursor coordinates.
-        }
-      });
+      await canvas.requestPointerLock({ unadjustedMovement: true });
     } catch {
+      if (disposed || inputModeForRun !== 'raw' || state === 'results') return;
       try {
-        canvas.requestPointerLock();
+        await canvas.requestPointerLock();
       } catch {
-        // Pointer lock unsupported here; the run continues in cursor coordinates.
+        // Keep cursor input available when the browser denies capture.
       }
     }
   }
@@ -638,14 +640,8 @@ export function create({ container, params, element }) {
       element.focus();
     }
 
-    if (state === 'idle') {
-      inputModeForRun = decideInputMode(e);
-      startCountdown();
-      if (inputModeForRun === 'raw') requestLock();
-      return;
-    }
-    if (state === 'results') {
-      startCountdown();
+    if (state === 'idle' || state === 'results') {
+      startCountdown(e);
       return;
     }
     if (state === 'paused') {
@@ -679,7 +675,7 @@ export function create({ container, params, element }) {
   function onPointerLockChange() {
     locked = document.pointerLockElement === canvas;
     canvas.style.cursor = locked ? 'none' : 'crosshair';
-    if (inputModeForRun !== 'raw') return;
+    if (inputModeForRun !== 'raw' || state === 'results') return;
     if (!locked) {
       lockPaused = true;
       enterPaused();
@@ -715,11 +711,7 @@ export function create({ container, params, element }) {
   }
 
   function restart() {
-    stopRaf();
-    effects = [];
-    resumeTo = null;
     hostPaused = false;
-    lockPaused = false;
     startCountdown();
   }
 
@@ -730,15 +722,14 @@ export function create({ container, params, element }) {
     if (rawTargetsChanged) explicitTargets = true;
     const resolvedTargets = explicitTargets ? next.targets : (MODE_TARGET_DEFAULT[next.mode] ?? next.targets);
 
-    const modeChanged = next.mode !== current.mode;
-    current = { ...next, targets: resolvedTargets };
-    const remembered = { ...current };
+    nextRun = { ...next, targets: resolvedTargets };
+    const remembered = { ...nextRun };
     if (!explicitTargets) delete remembered.targets;
     saveOptions(remembered);
 
-    // A live run keeps its own arena and targets; new params take effect on
-    // the next run rather than reflowing targets under the player's cursor.
-    if (state === 'idle' || state === 'results' || state === 'paused') {
+    if (state === 'idle') {
+      const modeChanged = nextRun.mode !== current.mode;
+      current = nextRun;
       if (modeChanged) layout();
       else drawOnce();
     }
