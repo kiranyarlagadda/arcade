@@ -543,6 +543,8 @@ arcade-game[name="drift"]:has(.drift-results:not([hidden])) {
   max-height: max(198px, 100svh - 310px);
 }
 .drift-view {
+  /* Keep the canvas backing width out of the demo grid's intrinsic sizing. */
+  contain: inline-size;
   position: relative;
   display: flex;
   flex-direction: column;

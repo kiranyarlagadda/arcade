@@ -101,6 +101,26 @@ it.skipIf(!playwright)('keeps the painted coupe, controls and completed splits i
       return [...failures];
     });
     expect(errors).toEqual([]);
+
+    // Exercise the actual demo grid without forcing a cabinet width.
+    const phone = await browser.newPage({
+      viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    });
+    await phone.goto(server.resolvedUrls.local[0]);
+    await phone.locator('#tabs button', { hasText: 'drift' }).tap();
+    await phone.locator('.drift-start').waitFor();
+    await phone.locator('.stage').evaluate(stage => window.scrollTo(0, stage.offsetTop));
+    const bounds = await phone.evaluate(() => {
+      const viewport = window.visualViewport;
+      const visible = action => {
+        const button = document.querySelector('[data-action="' + action + '"]');
+        const r = button.getBoundingClientRect();
+        return r.left >= 0 && r.right <= viewport.width && r.top >= 0 && r.bottom <= viewport.height
+          && button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      };
+      return { width: document.documentElement.scrollWidth, start: visible('start'), slide: visible('slide') };
+    });
+    expect(bounds).toEqual({ width: 390, start: true, slide: true });
   } finally {
     await browser?.close();
     await server.close();

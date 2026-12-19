@@ -204,10 +204,12 @@ export function bindInput(root, onAction, host = root) {
     }
   }
 
-  // Keys are scoped to the root, and the window loses every hold when it
-  // loses focus. Pause and reset reach the same boundary through clear().
+  // A key released outside the host won't send its keyup here.
   on(host, 'keydown', onKeyDown);
   on(host, 'keyup', onKeyUp);
+  on(host, 'focusout', event => {
+    if (!host.contains(event.relatedTarget)) clear();
+  });
   on(window, 'blur', () => clear());
 
   // The root is the focusable game surface: it takes focus at launch, and

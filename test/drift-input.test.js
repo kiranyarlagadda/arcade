@@ -75,6 +75,23 @@ function bind(root, onAction) {
 }
 
 describe('drift input', () => {
+  it('clears driving holds when focus leaves the host but keeps them between its controls', () => {
+    const { root, pads } = rig();
+    const outside = document.createElement('input');
+    document.body.appendChild(outside);
+    const input = bind(root, () => {});
+    key('keydown', root, 'Space');
+    key('keydown', root, 'ArrowRight');
+    root.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: pads.pause }));
+    expect(input.sample()).toEqual({ ...IDLE, right: true, slide: true });
+
+    key('keydown', pads.pause, 'KeyC');
+    pads.pause.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }));
+    key('keyup', outside, 'Space');
+    key('keyup', outside, 'ArrowRight');
+    expect(input.sample()).toEqual(IDLE);
+  });
+
   it('releases the handbrake without dropping the steering thumb', () => {
     const { root, pads } = rig();
     // Each driving pad wears a prior touch-action, so disposal has an
