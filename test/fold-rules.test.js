@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { levels, level } from '../src/games/fold/levels.js';
-import { start, landing } from '../src/games/fold/rules.js';
+import { start, landing, preview, step } from '../src/games/fold/rules.js';
 
 it('FOLD-01 compiles eight immutable charts in printed order', () => {
   // Eight charts in printed order with the authored pars and titles.
@@ -111,4 +111,51 @@ it('FOLD-02 mirrors across half cells and rejects only invalid landings', () => 
   expect(narrows.frames).toEqual([{ cell: [6, 5], punches: 0, via: null }]);
   expect(mail.frames).toEqual([{ cell: [1, 1], punches: 0, via: null }]);
   expect(press.frames).toEqual([{ cell: [1, 3], punches: 0, via: null }]);
+});
+
+it('FOLD-03 stamps only the next office once per route', () => {
+  // Stage 3 — Return Mail — opens at A1 with office F1 and reef D1.
+  const mail = start(3);
+
+  // Preview stage 3 V3 twice: both predicted frames stamp F1 once and the
+  // original run keeps its single launch frame.
+  const first = preview(mail, 'V3');
+  const second = preview(mail, 'V3');
+  expect(first.frame).toEqual({ cell: [6, 1], punches: 1, via: 'V3' });
+  expect(second.frame).toEqual({ cell: [6, 1], punches: 1, via: 'V3' });
+  expect(mail.frames.length).toBe(1);
+
+  // Commit V3 three times: F1, back to A1, then F1 again. The office is
+  // stamped on the first crossing only and the count never climbs again.
+  let routed = step(mail, 'V3');
+  routed = step(routed, 'V3');
+  routed = step(routed, 'V3');
+  expect(routed.frames).toEqual([
+    { cell: [1, 1], punches: 0, via: null },
+    { cell: [6, 1], punches: 1, via: 'V3' },
+    { cell: [1, 1], punches: 1, via: 'V3' },
+    { cell: [6, 1], punches: 1, via: 'V3' },
+  ]);
+
+  // Fresh stage 5 — Crosswind — opens at B6. H4 V2 V4 V4 V4 drifts through
+  // B3 C3 F3 C3 F3 without a punch: F3 is the second office, so it hands no
+  // credit while C6 is still first in line.
+  const crosswind = start(5);
+  let drifted = step(crosswind, 'H4');
+  drifted = step(drifted, 'V2');
+  drifted = step(drifted, 'V4');
+  drifted = step(drifted, 'V4');
+  drifted = step(drifted, 'V4');
+  expect(drifted.frames).toEqual([
+    { cell: [2, 6], punches: 0, via: null },
+    { cell: [2, 3], punches: 0, via: 'H4' },
+    { cell: [3, 3], punches: 0, via: 'V2' },
+    { cell: [6, 3], punches: 0, via: 'V4' },
+    { cell: [3, 3], punches: 0, via: 'V4' },
+    { cell: [6, 3], punches: 0, via: 'V4' },
+  ]);
+
+  // Stage 3 launch V2 reflects onto reef D1, so the step hands back the
+  // identical run object by reference.
+  expect(step(mail, 'V2')).toBe(mail);
 });
