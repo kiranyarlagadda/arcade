@@ -106,7 +106,8 @@ export function create({ container, params, element }) {
   const store = createStore();
   const view = createView(container);
   const audio = bindAudio(element, settings);
-  const input = bindInput(view.root, handleMoment);
+  const host = element.contains(view.root) ? element : view.root;
+  const input = bindInput(view.root, handleMoment, host);
 
   /** @type {'idle'|'countdown'|'running'|'results'} The race phase beneath any pause. */
   let phase = 'idle';
@@ -179,7 +180,11 @@ export function create({ container, params, element }) {
   /** Queue the next frame, but only while the race is active and none is out. */
   function schedule() {
     if (disposed || pending !== null || !active()) return;
-    pending = requestAnimationFrame(frame);
+    const attempt = generation;
+    const id = requestAnimationFrame(now => {
+      if (pending === id && !stale(attempt)) frame(now);
+    });
+    pending = id;
   }
 
   /** Let the queued frame go, if one is queued. */
@@ -197,10 +202,10 @@ export function create({ container, params, element }) {
     if (disposed) return;
     if (suspended() && (phase === 'countdown' || phase === 'running')) {
       cancelFrame();
+      audio.stop();
       input.clear();
       credit = 0;
       last = null;
-      audio.stop();
     }
     const since = generation;
     syncState();
@@ -213,7 +218,7 @@ export function create({ container, params, element }) {
   function render() {
     if (disposed) return;
     view.render({
-      phase,
+      phase: effectiveState(),
       run,
       best: phase === 'idle' ? null : best,
       sessionOnly,
@@ -226,7 +231,8 @@ export function create({ container, params, element }) {
 
   /** Begin a fresh attempt: snapshot the best, record the spawn, count down. */
   function start() {
-    if (disposed) return;
+    if (disposed || (phase !== 'idle' && phase !== 'results')) return;
+    host.focus({ preventScroll: true });
     generation += 1;
     settled = false;
     phase = 'countdown';
@@ -258,9 +264,9 @@ export function create({ container, params, element }) {
     countdownElapsed = 0;
     credit = 0;
     last = null;
-    input.clear();
     cancelFrame();
     audio.stop();
+    input.clear();
     refresh();
   }
 
@@ -279,6 +285,8 @@ export function create({ container, params, element }) {
     best = snapshot.best;
     sessionOnly = snapshot.sessionOnly;
     phase = 'results';
+    if (host.contains(document.activeElement)) host.focus({ preventScroll: true });
+    if (stale(since)) return;
     syncState();
     if (stale(since)) return;
     emit('game-result', {
@@ -328,6 +336,7 @@ export function create({ container, params, element }) {
         run = { ...run, outcome: 'timeout' };
       }
       poses.push(encodePose(run));
+      if (wake.length === 90) wake.shift();
       wake.push([run.x, run.y]);
       audio.tick(before, run, sample);
       if (run.outcome !== 'live') {
@@ -349,7 +358,7 @@ export function create({ container, params, element }) {
     if (disposed) return;
     if (moment === 'start') start();
     else if (moment === 'restart') restart();
-    else if (moment === 'pause') {
+    else if (moment === 'pause' && (phase === 'countdown' || phase === 'running')) {
       manualPaused = !manualPaused;
       refresh();
     }

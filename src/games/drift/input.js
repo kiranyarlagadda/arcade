@@ -110,9 +110,10 @@ function release(pad, pointerId) {
  * each pad's prior touch-action.
  * @param {HTMLElement} root the focusable game surface the buttons live in
  * @param {OnAction} onAction called at once with each moment
+ * @param {HTMLElement} [host] keyboard focus target enclosing the controls
  * @returns {{ sample: () => Sample, clear: () => void, dispose: () => void }}
  */
-export function bindInput(root, onAction) {
+export function bindInput(root, onAction, host = root) {
   // The held keyboard codes, one entry per captured pointer, and the single
   // queued recovery — all three wiped by clear() before any capture lets go.
   const heldKeys = new Set();
@@ -184,7 +185,7 @@ export function bindInput(root, onAction) {
       padStyles.push([button, button.style.touchAction]);
       button.style.touchAction = 'none';
       on(button, 'pointerdown', (event) => {
-        if (typeof root.focus === 'function') root.focus();
+        host.focus({ preventScroll: true });
         if (!pointers.has(event.pointerId)) {
           pointers.set(event.pointerId, { pad: button, control });
           grab(button, event.pointerId);
@@ -205,14 +206,14 @@ export function bindInput(root, onAction) {
 
   // Keys are scoped to the root, and the window loses every hold when it
   // loses focus. Pause and reset reach the same boundary through clear().
-  on(root, 'keydown', onKeyDown);
-  on(root, 'keyup', onKeyUp);
+  on(host, 'keydown', onKeyDown);
+  on(host, 'keyup', onKeyUp);
   on(window, 'blur', () => clear());
 
   // The root is the focusable game surface: it takes focus at launch, and
   // every driving-pad press above takes it back.
-  if (!(root.tabIndex >= 0)) root.tabIndex = 0;
-  if (typeof root.focus === 'function') root.focus();
+  if (host.tabIndex < 0) host.tabIndex = 0;
+  host.focus({ preventScroll: true });
 
   /**
    * One tick's controls: the OR of held keys and captured pointers per hold,

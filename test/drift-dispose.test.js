@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 describe('drift dispose audit', () => {
   let counts;
   let contexts;
+  let closed;
   let testListeners;
   let originalAddEventListener;
   let originalRemoveEventListener;
@@ -34,29 +35,48 @@ describe('drift dispose audit', () => {
 
   beforeEach(() => {
     counts = { listeners: 0, timeouts: 0, raf: 0, resizeObservers: 0, intersectionObservers: 0 };
-    contexts = 0;
+    contexts = closed = 0;
     testListeners = 0;
 
     originalAddEventListener = EventTarget.prototype.addEventListener;
     originalRemoveEventListener = EventTarget.prototype.removeEventListener;
-    EventTarget.prototype.addEventListener = function (...args) {
-      counts.listeners++;
-      return originalAddEventListener.apply(this, args);
+    const listeners = [];
+    const capture = options => typeof options === 'boolean' ? options : !!options?.capture;
+    function find(target, type, handler, options) {
+      return listeners.findIndex(entry => entry.target === target && entry.type === type
+        && entry.handler === handler && entry.capture === capture(options));
+    }
+    EventTarget.prototype.addEventListener = function (type, handler, options) {
+      if (find(this, type, handler, options) < 0) {
+        listeners.push({ target: this, type, handler, capture: capture(options) });
+      }
+      counts.listeners = listeners.length;
+      return originalAddEventListener.call(this, type, handler, options);
     };
-    EventTarget.prototype.removeEventListener = function (...args) {
-      counts.listeners--;
-      return originalRemoveEventListener.apply(this, args);
+    EventTarget.prototype.removeEventListener = function (type, handler, options) {
+      const index = find(this, type, handler, options);
+      if (index >= 0) listeners.splice(index, 1);
+      counts.listeners = listeners.length;
+      return originalRemoveEventListener.call(this, type, handler, options);
     };
 
     originalSetTimeout = globalThis.setTimeout;
     originalClearTimeout = globalThis.clearTimeout;
-    globalThis.setTimeout = function (...args) {
-      counts.timeouts++;
-      return originalSetTimeout.apply(this, args);
+    const timers = new Set();
+    globalThis.setTimeout = function (callback, ms, ...args) {
+      const id = originalSetTimeout(() => {
+        timers.delete(id);
+        counts.timeouts = timers.size;
+        callback(...args);
+      }, ms);
+      timers.add(id);
+      counts.timeouts = timers.size;
+      return id;
     };
-    globalThis.clearTimeout = function (...args) {
-      counts.timeouts--;
-      return originalClearTimeout.apply(this, args);
+    globalThis.clearTimeout = function (id) {
+      timers.delete(id);
+      counts.timeouts = timers.size;
+      originalClearTimeout(id);
     };
 
     originalRAF = globalThis.requestAnimationFrame;
@@ -87,24 +107,22 @@ describe('drift dispose audit', () => {
 
     OriginalResizeObserver = globalThis.ResizeObserver;
     OriginalIntersectionObserver = globalThis.IntersectionObserver;
-    globalThis.ResizeObserver = class {
-      observe() {
-        counts.resizeObservers++;
+    const observer = key => class {
+      targets = new Set();
+      observe(target) {
+        if (!this.targets.has(target)) counts[key]++;
+        this.targets.add(target);
       }
-      unobserve() {}
+      unobserve(target) {
+        if (this.targets.delete(target)) counts[key]--;
+      }
       disconnect() {
-        counts.resizeObservers--;
+        counts[key] -= this.targets.size;
+        this.targets.clear();
       }
     };
-    globalThis.IntersectionObserver = class {
-      observe() {
-        counts.intersectionObservers++;
-      }
-      unobserve() {}
-      disconnect() {
-        counts.intersectionObservers--;
-      }
-    };
+    globalThis.ResizeObserver = observer('resizeObservers');
+    globalThis.IntersectionObserver = observer('intersectionObservers');
 
     // happy-dom ships no AudioContext: install a counting constructor, so a
     // sound parameter coerced to true would show up as a built context. The
@@ -116,7 +134,7 @@ describe('drift dispose audit', () => {
       return {
         state: 'suspended',
         resume: () => Promise.resolve(),
-        close: () => Promise.resolve(),
+        close: async () => { closed++; },
       };
     };
   });
@@ -142,6 +160,8 @@ describe('drift dispose audit', () => {
       resultCount += 1;
     });
 
+    // Some DOMs implement document listeners outside EventTarget's prototype.
+    const baseline = { ...counts };
     for (let i = 0; i < 50; i += 1) {
       const el = document.createElement('arcade-game');
       el.setAttribute('name', 'drift');
@@ -198,6 +218,7 @@ describe('drift dispose audit', () => {
       // The released element keeps none of the game's DOM.
       expect(el.querySelector('.drift-view')).toBeNull();
       for (const off of released) off();
+      expect(counts).toEqual(baseline);
     }
 
     offResult();
@@ -215,5 +236,26 @@ describe('drift dispose audit', () => {
     expect(counts.intersectionObservers).toBe(0);
     expect(counts.listeners).toBe(0);
     expect(testListeners).toBe(0);
+  });
+
+  it('closes an unlocked context once and releases its capture listeners', async () => {
+    await import('../src/arcade-game.js');
+    const el = document.createElement('arcade-game');
+    el.setAttribute('name', 'drift');
+    el.setAttribute('sound', 'true');
+    let off;
+    const ready = new Promise(resolve => { off = track(el, 'game-ready', resolve); });
+    document.body.append(el);
+    await ready;
+    off();
+    const game = el.game;
+    el.dispatchEvent(new Event('pointerdown'));
+    expect(contexts).toBe(1);
+    el.remove();
+    game.dispose();
+    el.dispatchEvent(new Event('pointerdown'));
+    expect(contexts).toBe(1);
+    expect(closed).toBe(1);
+    expect(counts.listeners).toBe(0);
   });
 });

@@ -295,3 +295,36 @@ it('projects the salt field and layers a tick-matched ghost', () => {
   view.dispose();
   expect(container.contains(view.root)).toBe(false);
 });
+it('keeps painted overview, metres and target inside short cabinet fields', () => {
+  for (const [w,h] of [[295,196],[320,213],[365,242],[390,260],[910,606]]) {
+    const {ctx,ops} = recording();
+    const box = layout(w,h,2);
+    drawScene(ctx, model({run: {...tickRun(), x: 999}}), box);
+    const map = ops.find(o => o.method === 'fillRect' && o.args[0] > 0).args;
+    const [x,y,width,height] = map;
+    expect(y + height).toBeLessThanOrEqual(box.fieldHeight);
+    expect(x + width).toBeLessThan(w / 2);
+    const texts = ops.filter(o => o.method === 'fillText');
+    for (const label of [/ m$/, /^2$/]) {
+      const [,left,base] = texts.find(o => label.test(o.args[0])).args;
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(left + 6).toBeLessThan(w);
+      expect(base).toBeGreaterThanOrEqual(9);
+      expect(base + 2).toBeLessThanOrEqual(box.fieldHeight);
+    }
+  }
+});
+
+it('breaks both painted wakes at recovery and marks splits and the striped finish', () => {
+  const {ctx,ops} = recording();
+  drawScene(ctx, model({wake:[[0,0],[0.5,0],[60,0],[60.25,0]]}), layout(800,608,1));
+  const wakes = strokesWith(ops, 'rgba(238, 241, 248, 0.25)');
+  expect(wakes).toHaveLength(2);
+  for (const {index} of wakes) {
+    expect(ops.slice(index-4,index).map(o => o.method)).toEqual(['moveTo','lineTo','moveTo','lineTo']);
+  }
+  expect(ops.some(o => o.method === 'fillText' && o.args[0].includes('0:02.417'))).toBe(true);
+  const finish = recording();
+  drawScene(finish.ctx, model({run:{...tickRun(),x:-220,y:20,next:7,splits:BEST_SPLITS.slice(0,7)}}), layout(800,608,1));
+  expect(finish.ops.filter(o => o.method === 'fillRect' && o.args[0] === 320).length).toBeGreaterThan(5);
+});

@@ -117,8 +117,18 @@ describe('drift input', () => {
     expect(run.h).toBe(6);
     expect(run.v).toBe(50);
 
-    // Disposal releases the steering thumb's capture and then answers
-    // nothing at all.
+    key('keydown', root, 'Space');
+    pointer('pointerdown', pads.slide, 31);
+    pointer('pointerup', pads.slide, 31);
+    expect(input.sample().slide).toBe(true);
+    key('keydown', root, 'KeyC');
+    key('keydown', root, 'KeyC', { repeat: true });
+    expect(input.sample().recover).toBe(true);
+    expect(input.sample().recover).toBe(false);
+    window.dispatchEvent(new Event('blur'));
+    expect(input.sample()).toEqual(IDLE);
+
+    // Blur releases the steering thumb once, even across disposal.
     input.dispose();
     expect(pads.right.releasePointerCapture).toHaveBeenCalledWith(11);
     // Disposal returns every driving pad to the touch-action it wore before

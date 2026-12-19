@@ -294,3 +294,42 @@ describe('drift ui', () => {
     document.body.innerHTML = '';
   });
 });
+it('ignores idle pause, returns focus to the host and discards stale frames', () => {
+  let id = 0;
+  const frames = new Map();
+  vi.stubGlobal('requestAnimationFrame', cb => { frames.set(++id, cb); return id; });
+  vi.stubGlobal('cancelAnimationFrame', key => frames.delete(key));
+  const element = document.createElement('div');
+  element.tabIndex = 0;
+  document.body.append(element);
+  const states = [];
+  element.addEventListener('game-state', e => states.push(e.detail.state));
+  const game = create({container: element, element, params: {}});
+  const key = code => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {code, bubbles: true}));
+  const start = element.querySelector('.drift-start');
+  try {
+    element.querySelector('[data-action=pause]').click();
+    start.focus();
+    start.click();
+    expect.soft(states).toEqual(['countdown']);
+    expect.soft(document.activeElement === element).toBe(true);
+    game.restart();
+    start.click();
+    const stale = frames.get(id);
+    game.restart();
+    start.click();
+    stale(5000);
+    expect.soft(frames.size).toBe(1);
+    const pending = id;
+    key('Enter');
+    expect(id).toBe(pending);
+    key('KeyP');
+    expect(states.at(-1)).toBe('paused');
+    expect(element.querySelector('[data-action=pause]').textContent).toBe('Resume');
+    expect(frames.size).toBe(0);
+  } finally {
+    game.dispose();
+    element.remove();
+    vi.unstubAllGlobals();
+  }
+});

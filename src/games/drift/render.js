@@ -225,6 +225,22 @@ export function drawScene(ctx, model, layout) {
   const px = (x) => centreX + (x - run.x) * scale;
   const py = (y) => centreY + (y - run.y) * scale;
 
+  const carScale = Math.max(3, scale);
+  const compact = fieldHeight < 120;
+  const running = model.phase === 'running';
+  const dot = (x, y, radius, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  const label = (text, x, y, width) => {
+    ctx.fillStyle = TEXT;
+    ctx.font = compact ? 'bold 10px system-ui' : 'bold 12px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText(text, x, y, width);
+  };
+
   // Salt flats, then the deterministic crack set anchored in world metres.
   ctx.fillStyle = SALT;
   ctx.fillRect(0, 0, fieldWidth, fieldHeight);
@@ -240,10 +256,7 @@ export function drawScene(ctx, model, layout) {
   }
 
   // The reflected sun: an amber disc with a dimmer mirrored copy below it.
-  ctx.fillStyle = SUN;
-  ctx.beginPath();
-  ctx.arc(px(110), py(120), 45 * scale, 0, Math.PI * 2);
-  ctx.fill();
+  dot(px(110), py(120), 45 * scale, SUN);
   ctx.fillStyle = SUN_MIRROR;
   ctx.beginPath();
   ctx.ellipse(px(110), py(120) + 58 * scale, 45 * scale, 18 * scale, 0, 0, Math.PI * 2);
@@ -251,25 +264,26 @@ export function drawScene(ctx, model, layout) {
 
   // Idle shows the stationary coupe, its puddle reflection and the grooves.
   if (model.phase === 'idle') {
-    ctx.strokeStyle = 'rgba(4, 5, 10, 0.5)';
-    ctx.lineWidth = 3;
-    for (const offset of [-1.2, 1.2]) {
+    const reflection = centreY + Math.min(16, centreY / 2);
+    ctx.strokeStyle = SHADOW;
+    ctx.lineWidth = 2;
+    for (const offset of [-1, 1]) {
       ctx.beginPath();
-      ctx.moveTo(px(0), py(offset));
-      ctx.lineTo(px(45), py(offset));
+      ctx.moveTo(centreX, centreY + offset * carScale);
+      ctx.lineTo(px(45), centreY + offset * carScale);
       ctx.stroke();
     }
     ctx.fillStyle = CAR_SHADOW;
     ctx.beginPath();
-    ctx.ellipse(centreX, centreY + 16, 26, 10, 0, 0, Math.PI * 2);
+    ctx.ellipse(centreX, reflection, 22, 6, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = 'rgba(238, 241, 248, 0.18)';
-    tracePolygon(ctx, COUPE_BODY, centreX, centreY + 16, run.h, scale);
+    tracePolygon(ctx, COUPE_BODY, centreX, reflection, run.h, carScale);
     ctx.fill();
   }
 
   // Survey gates: stamps and folding poles behind, the dashed following
-  // gate with amber inward triangles ahead, dark pole dots beyond.
+  // gate, and amber inward triangles on the current target.
   const course = COURSES[model.params.course] ?? COURSES.wide;
   const halfWidth = course.halfWidth;
   GATES.forEach((gate, index) => {
@@ -279,15 +293,30 @@ export function drawScene(ctx, model, layout) {
     const ay = gate.nx;
     const poleA = { x: px(gate.x + ax * halfWidth), y: py(gate.y + ay * halfWidth) };
     const poleB = { x: px(gate.x - ax * halfWidth), y: py(gate.y - ay * halfWidth) };
-    if (index < run.next) {
+    // The northbound dogleg is flanked by black survey pennants.
+    if (index === 5 && run.next >= 4) {
       ctx.fillStyle = SHADOW;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - 6);
-      ctx.lineTo(cx + 6, cy);
-      ctx.lineTo(cx, cy + 6);
-      ctx.lineTo(cx - 6, cy);
-      ctx.closePath();
-      ctx.fill();
+      for (const pole of [poleA, poleB]) {
+        ctx.fillRect(pole.x, cy - 14, 1, 14);
+        tracePolygon(ctx, [[0,0],[9,3],[0,6]], pole.x, cy - 14, 0, 1);
+        ctx.fill();
+      }
+    }
+    if (index === 7 && run.next >= 6) {
+      const stripe = halfWidth * scale / 6;
+      for (let i = -6; i < 6; i++) {
+        ctx.fillStyle = i % 2 ? SHADOW : CHALK;
+        ctx.fillRect(cx, cy + i * stripe, 5, stripe);
+      }
+    }
+    if (index < run.next) {
+      const stamp = formatTime(run.splits[index]);
+      const y = cy - 17;
+      if (cx > 30 && cx < fieldWidth - 30 && y >= 10 && y < fieldHeight - 20) {
+        ctx.fillStyle = SHADOW;
+        ctx.fillRect(cx - 30, y - 9, 60, 13);
+        label(stamp, cx, y + 1, 56);
+      }
       const since = run.ticks - run.splits[index];
       if (!model.reducedMotion && since >= 0 && since < FOLD_TICKS) {
         const angle = (since / FOLD_TICKS) * (Math.PI / 2);
@@ -305,8 +334,9 @@ export function drawScene(ctx, model, layout) {
           ctx.restore();
         }
       }
-    } else if (index === run.next) {
-      ctx.strokeStyle = AMBER;
+    } else if (index <= run.next + 1) {
+      const active = index === run.next;
+      ctx.strokeStyle = active ? AMBER : CHALK;
       ctx.setLineDash(GATE_DASH);
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -314,6 +344,7 @@ export function drawScene(ctx, model, layout) {
       ctx.lineTo(poleB.x, poleB.y);
       ctx.stroke();
       ctx.setLineDash([]);
+      if (!active) return;
       ctx.fillStyle = AMBER;
       for (const pole of [poleA, poleB]) {
         const dx = cx - pole.x;
@@ -328,35 +359,26 @@ export function drawScene(ctx, model, layout) {
         ctx.closePath();
         ctx.fill();
       }
-    } else {
-      ctx.fillStyle = 'rgba(4, 5, 10, 0.6)';
-      for (const pole of [poleA, poleB]) {
-        ctx.beginPath();
-        ctx.arc(pole.x, pole.y, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
     }
   });
 
-  // The hooked arrow frames the gate whose post-pass cue turns.
-  const cueGate = GATES[run.next];
-  if (model.phase === 'running' && cueGate !== undefined
-    && (cueGate.cue === 'Right' || cueGate.cue === 'Left')) {
-    const ax = px(cueGate.x);
-    const ay = py(cueGate.y);
-    const bend = cueGate.cue === 'Right' ? 1 : -1;
+  // Exit cue rotates with the normal, including the west and north turns.
+  const gate = GATES[run.next];
+  if (running && (gate?.cue === 'Left' || gate?.cue === 'Right')) {
+    ctx.save();
+    ctx.translate(px(gate.x), py(gate.y));
+    ctx.transform(gate.nx, gate.ny, -gate.ny, gate.nx, 0, 0);
+    const bend = gate.cue === 'Right' ? 1 : -1;
     ctx.strokeStyle = AMBER;
-    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(ax - 16, ay);
-    ctx.lineTo(ax, ay);
-    ctx.lineTo(ax, ay + bend * 16);
+    ctx.moveTo(-16, 0);
+    ctx.lineTo(0, 0);
+    ctx.lineTo(0, bend * 15);
     ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(ax - 5, ay + bend * 11);
-    ctx.lineTo(ax, ay + bend * 16);
-    ctx.lineTo(ax + 5, ay + bend * 11);
-    ctx.stroke();
+    ctx.fillStyle = AMBER;
+    tracePolygon(ctx, [[-5,10],[0,16],[5,10]], 0, 0, 0, bend);
+    ctx.fill();
+    ctx.restore();
   }
 
   // The ghost layers before the solid coupe: dashed teal trail, then the
@@ -395,7 +417,7 @@ export function drawScene(ctx, model, layout) {
       const gy = py(pose.y);
       ctx.strokeStyle = GHOST;
       ctx.setLineDash(GHOST_DASH);
-      tracePolygon(ctx, COUPE_BODY, gx, gy, pose.h, scale);
+      tracePolygon(ctx, COUPE_BODY, gx, gy, pose.h, carScale);
       ctx.stroke();
       ctx.setLineDash([]);
     }
@@ -417,7 +439,7 @@ export function drawScene(ctx, model, layout) {
       points.forEach(([x, y], index) => {
         const sx = px(x + ox * sign);
         const sy = py(y + oy * sign);
-        if (index === 0) ctx.moveTo(sx, sy);
+        if (!index || Math.hypot(x - points[index - 1][0], y - points[index - 1][1]) > 0.55) ctx.moveTo(sx, sy);
         else ctx.lineTo(sx, sy);
       });
       ctx.stroke();
@@ -431,13 +453,13 @@ export function drawScene(ctx, model, layout) {
   ctx.ellipse(centreX, centreY + 3, 14, 6, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = COUPE;
-  tracePolygon(ctx, COUPE_BODY, centreX, centreY, run.h, scale);
+  tracePolygon(ctx, COUPE_BODY, centreX, centreY, run.h, carScale);
   ctx.fill();
   ctx.fillStyle = WINDSCREEN;
-  tracePolygon(ctx, COUPE_SCREEN, centreX, centreY, run.h, scale);
+  tracePolygon(ctx, COUPE_SCREEN, centreX, centreY, run.h, carScale);
   ctx.fill();
   ctx.fillStyle = STRIPE;
-  tracePolygon(ctx, COUPE_STRIPE, centreX, centreY, run.h, scale);
+  tracePolygon(ctx, COUPE_STRIPE, centreX, centreY, run.h, carScale);
   ctx.fill();
   const travel = (run.a * Math.PI) / 180;
   ctx.strokeStyle = CHALK;
@@ -462,111 +484,64 @@ export function drawScene(ctx, model, layout) {
     }
   }
 
-  // The driving prompt, changing after gate two to the slide instruction.
-  if (model.phase === 'running' && run.next < GATES.length) {
-    ctx.fillStyle = TEXT;
-    ctx.font = '600 14px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(
-      run.next === 2 ? 'Hold slide · point south · release' : 'Steer',
-      fieldWidth / 2,
-      fieldHeight - 16,
-    );
-  }
-
-  // Overview inset: the route, the numbered target, the player dot, the
-  // clamped offscreen arrow and the metres, all inside the field.
-  const boxX = 10;
-  const boxY = 10;
-  const boxW = 112;
-  const boxH = 86;
-  ctx.fillStyle = 'rgba(4, 5, 10, 0.55)';
-  ctx.fillRect(boxX, boxY, boxW, boxH);
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const gate of GATES) {
-    minX = Math.min(minX, gate.x);
-    maxX = Math.max(maxX, gate.x);
-    minY = Math.min(minY, gate.y);
-    maxY = Math.max(maxY, gate.y);
-  }
-  const innerX = boxX + 8;
-  const innerY = boxY + 8;
-  const innerW = boxW - 16;
-  const innerH = boxH - 16;
-  const mapX = (x) => innerX + ((x - minX) / (maxX - minX)) * innerW;
-  const mapY = (y) => innerY + ((y - minY) / (maxY - minY)) * innerH;
-  ctx.strokeStyle = 'rgba(238, 241, 248, 0.4)';
+  // Leave the short field clear for the car. Clamp the player to the
+  // survey bounds even after missing a gate and driving off the route.
+  const w = compact ? 68 : 100;
+  const h = Math.min(62, fieldHeight - 6);
+  ctx.fillStyle = 'rgba(4,5,10,.65)';
+  ctx.fillRect(3, 3, w, h);
+  const clamp = n => Math.max(0, Math.min(1, n));
+  const mx = x => 9 + clamp((x + 240) / 425) * (w - 20);
+  const my = y => 10 + clamp(y / 175) * (h - 14);
+  ctx.strokeStyle = PARTICLE;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(mapX(0), mapY(0));
-  for (const gate of GATES) ctx.lineTo(mapX(gate.x), mapY(gate.y));
+  ctx.moveTo(mx(0), my(0));
+  for (const g of GATES) ctx.lineTo(mx(g.x), my(g.y));
   ctx.stroke();
-  GATES.forEach((gate, index) => {
-    const isTarget = index === run.next;
-    ctx.fillStyle = isTarget ? AMBER : 'rgba(238, 241, 248, 0.55)';
-    ctx.beginPath();
-    ctx.arc(mapX(gate.x), mapY(gate.y), isTarget ? 3.5 : 2, 0, Math.PI * 2);
-    ctx.fill();
-    if (isTarget) {
-      ctx.fillStyle = TEXT;
-      ctx.font = '700 10px system-ui, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText(String(index + 1), mapX(gate.x) + 5, mapY(gate.y) + 3);
-    }
-  });
-  ctx.fillStyle = COUPE;
-  ctx.beginPath();
-  ctx.arc(mapX(run.x), mapY(run.y), 2, 0, Math.PI * 2);
-  ctx.fill();
-  const target = targetPoint(run, GATES[Math.min(run.next, GATES.length - 1)]);
-  const distance = Math.hypot(target.x - run.x, target.y - run.y);
-  ctx.fillStyle = TEXT;
-  ctx.font = '600 11px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText(`${Math.round(distance)} m`, boxX, boxY + boxH + 14);
-  const targetX = px(target.x);
-  const targetY = py(target.y);
-  const outside = targetX < 0 || targetX > fieldWidth || targetY < 0 || targetY > fieldHeight;
-  if (outside && model.phase === 'running') {
-    const dx = targetX - centreX;
-    const dy = targetY - centreY;
-    const length = Math.hypot(dx, dy) || 1;
-    const ux = dx / length;
-    const uy = dy / length;
-    const edgeX = Math.min(Math.max(centreX + ux * 400, 16), fieldWidth - 16);
-    const edgeY = Math.min(Math.max(centreY + uy * 400, 16), fieldHeight - 16);
-    const tipX = edgeX + ux * 6;
-    const tipY = edgeY + uy * 6;
-    ctx.strokeStyle = AMBER;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(edgeX - ux * 10, edgeY - uy * 10);
-    ctx.lineTo(tipX, tipY);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(tipX - 4, tipY - 4);
-    ctx.lineTo(tipX, tipY);
-    ctx.lineTo(tipX + 4, tipY - 4);
-    ctx.stroke();
-  }
-
-  // Three amber bulbs light one per half second through the countdown.
-  if (model.phase === 'countdown') {
-    const lit = Math.min(3, Math.floor((model.countdown ?? 0) / 30) + 1);
-    for (let i = 0; i < 3; i += 1) {
-      ctx.fillStyle = i < lit ? AMBER : 'rgba(255, 180, 84, 0.25)';
-      ctx.beginPath();
-      ctx.arc(fieldWidth / 2 - 40 + i * 40, 30, 9, 0, Math.PI * 2);
+  for (const g of GATES) dot(mx(g.x), my(g.y), 2, CHALK);
+  dot(mx(run.x), my(run.y), 2, COUPE);
+  if (gate) {
+    dot(mx(gate.x), my(gate.y), 3, AMBER);
+    label(String(run.next + 1), mx(gate.x) + 8, my(gate.y) + 3, 8);
+    const target = targetPoint(run, gate);
+    const dx = target.x - run.x;
+    const dy = target.y - run.y;
+    const distance = Math.hypot(dx, dy);
+    label(Math.round(distance) + ' m', compact ? w + 26 : 26, compact ? 13 : h + 18, 42);
+    if (running && (Math.abs(dx * scale) > centreX || Math.abs(dy * scale) > centreY)) {
+      const margin = dy > 0 && fieldHeight >= 55 ? 24 : 9;
+      const factor = Math.min((centreX - 10) / Math.abs(dx), (centreY - margin) / Math.abs(dy));
+      ctx.fillStyle = AMBER;
+      tracePolygon(ctx, [[6,0],[-6,5],[-3,0],[-6,-5]], centreX + dx * factor,
+        centreY + dy * factor, Math.atan2(dy, dx) * 180 / Math.PI, 1);
       ctx.fill();
+    }
+    if (running && fieldHeight < 55 && run.next === 2) {
+      label('Hold slide · point south', fieldWidth * .79, 12, fieldWidth * .39);
+      label('· release', fieldWidth * .79, 25, 68);
+    } else if (running) {
+      label(run.next === 2 ? 'Hold slide · point south · release' : 'Steer',
+        compact ? fieldWidth * .68 : centreX, fieldHeight - 4, compact ? fieldWidth * .57 : 240);
+    }
+  }
+  if (model.phase === 'countdown') {
+    for (let i = 0; i < 3; i++) {
+      dot(centreX + (i - 1) * 20, Math.min(26, centreY / 2), compact ? 4 : 8,
+        i * 30 <= model.countdown ? AMBER : SUN);
     }
   }
 }
 
 /** Scoped stylesheet: ink field, ivory text, ≥48 px native controls. */
 const STYLE = `
+@media (max-width: 600px) and (min-height: 560px) {
+  arcade-game[name="drift"] { aspect-ratio: auto; height: min(112vw, 50svh); }
+}
+/* Leave room for the cabinet's score panel below the finished game. */
+arcade-game[name="drift"]:has(.drift-results:not([hidden])) {
+  max-height: max(198px, 100svh - 310px);
+}
 .drift-view {
   position: relative;
   display: flex;
@@ -577,7 +552,7 @@ const STYLE = `
   overflow: hidden;
   background: #04050a;
   color: #eef1f8;
-  font: 600 14px/1.25 system-ui, -apple-system, sans-serif;
+  font: 600 14px/1.25 system-ui;
 }
 .drift-view * { box-sizing: border-box; }
 .drift-hud {
@@ -589,7 +564,8 @@ const STYLE = `
   padding: 0 12px;
   font-variant-numeric: tabular-nums;
 }
-.drift-hud .drift-split { color: #5eead4; }
+.drift-clock, .drift-split { flex: 1; }
+.drift-hud .drift-split { text-align: right; color: #5eead4; }
 .drift-stage { position: relative; flex: 1 1 auto; min-height: 0; }
 .drift-canvas { display: block; }
 .drift-bottom {
@@ -599,7 +575,7 @@ const STYLE = `
   grid-template-columns: auto 1fr auto;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 8px;
 }
 .drift-view.drift-narrow .drift-bottom {
   grid-template-areas: "utilities utilities" "pads-left pads-right";
@@ -620,7 +596,7 @@ const STYLE = `
   -webkit-appearance: none;
   min-width: 48px;
   min-height: 48px;
-  padding: 6px 12px;
+  padding: 4px 8px;
   border: 1px solid rgba(238, 241, 248, 0.35);
   border-radius: 10px;
   background: #342747;
@@ -633,32 +609,56 @@ const STYLE = `
   outline: 2px solid #5eead4;
   outline-offset: 2px;
 }
+.drift-narrow { font-size: 12px; }
+.drift-narrow .drift-utilities { justify-content: space-between; gap: 2px; }
+.drift-pads-right { justify-content: end; }
 .drift-start {
   position: absolute;
-  left: 50%;
+  right: 4%;
   top: 50%;
-  transform: translate(-50%, -50%);
+  transform: translateY(-50%);
   display: flex;
-  flex-direction: column;
   align-items: center;
   gap: 4px;
 }
+.drift-view .drift-start, .drift-results button {
+  background: #ffb454;
+  color: #04050a;
+}
+.drift-start svg { background: #342747; border-radius: 5px; }
 .drift-results {
   position: absolute;
+  z-index: 1;
   inset: 0;
   display: flex;
-  flex-direction: column;
-  align-items: center;
+  flex-wrap: wrap;
   justify-content: center;
-  gap: 6px;
-  padding: 16px;
+  align-content: center;
+  gap: 8px;
+  padding: 8px;
   text-align: center;
-  background: rgba(4, 5, 10, 0.82);
+  background: radial-gradient(ellipse at top, #342747, #04050a 85%);
+  font-variant-numeric: tabular-nums;
 }
-.drift-results[hidden],
-.drift-start[hidden],
-.drift-result-session[hidden] { display: none; }
-.drift-result-splits { max-width: 100%; overflow-wrap: anywhere; }
+.drift-view [hidden] { display: none; }
+.drift-results p { margin: 0; }
+.drift-results button { min-width: 96px; }
+.drift-result-splits {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px 2px;
+  padding: 8px 0;
+  max-width: 400px;
+  border-block: 1px solid #eef1f838;
+}
+.drift-result-splits span::before {
+  content: attr(data-gate);
+  color: #5eead4;
+  margin-right: 4px;
+  font-size: .8em;
+}
+.drift-result-medal { color: #ffb454; text-transform: uppercase; }
+.drift-result-splits, .drift-result-session { width: 100%; }
 .drift-live {
   position: absolute;
   width: 1px;
@@ -708,14 +708,14 @@ export function createView(container) {
         </svg>
         <span>Start</span>
       </button>
-      <div class="drift-results" hidden>
-        <p class="drift-result-time"></p>
-        <p class="drift-result-medal"></p>
-        <p class="drift-result-best"></p>
-        <p class="drift-result-splits"></p>
-        <p class="drift-result-session" hidden>Session only</p>
-        <button type="button" data-action="start">Retry</button>
-      </div>
+    </div>
+    <div class="drift-results" hidden>
+      <p class="drift-result-time"></p>
+      <p class="drift-result-medal"></p>
+      <p class="drift-result-best"></p>
+      <p class="drift-result-splits"></p>
+      <p class="drift-result-session" hidden>Session only</p>
+      <button type="button" data-action="start">Retry</button>
     </div>
     <div class="drift-bottom">
       <div class="drift-pads drift-pads-left">
@@ -741,6 +741,9 @@ export function createView(container) {
   const splitEl = root.querySelector('.drift-split');
   const speedEl = root.querySelector('.drift-speed');
   const recoveriesEl = root.querySelector('.drift-recoveries');
+  const pause = root.querySelector('[data-action=pause]');
+  const bottom = root.querySelector('.drift-bottom');
+  const hud = root.querySelector('.drift-hud');
   const startEl = root.querySelector('.drift-start');
   const resultsEl = root.querySelector('.drift-results');
   const timeEl = root.querySelector('.drift-result-time');
@@ -812,21 +815,30 @@ export function createView(container) {
     splitEl.textContent = deltaText(run, model.best);
     speedEl.textContent = `${Math.round(2.16 * run.v)} km/h`;
     recoveriesEl.textContent = `Recoveries ${run.recoveries}`;
+    const paused = model.phase === 'paused';
+    if (model.phase !== lastPhase) {
+      pause.textContent = paused ? 'Resume' : 'Pause';
+      pause.setAttribute('aria-label', pause.textContent);
+    }
     startEl.hidden = model.phase !== 'idle';
-    timeEl.textContent = formatTime(run.ticks);
-    medalEl.textContent = run.outcome === 'finish'
-      ? medal(run.ticks, model.params.course)
-      : 'DNF';
-    bestEl.textContent = model.best === null ? '—' : formatTime(model.best.ticks);
-    splitsEl.textContent = run.splits.map(formatTime).join(' · ');
-    sessionEl.hidden = !(model.sessionOnly && model.best !== null);
     resultsEl.hidden = model.phase !== 'results';
+    hud.hidden = bottom.hidden = !resultsEl.hidden;
     // Every outcome is announced, even when the text repeats: the region is
     // cleared before the summary lands so a repeated result still speaks.
     if (model.phase === 'results' && lastPhase !== 'results') {
+      timeEl.textContent = 'Time ' + formatTime(run.ticks);
+      medalEl.textContent = run.outcome === 'finish' ? medal(run.ticks, model.params.course) : 'DNF';
+      bestEl.textContent = 'Best ' + (model.best === null ? '—' : formatTime(model.best.ticks));
+      splitsEl.replaceChildren(...run.splits.map((ticks, index) => {
+        const split = document.createElement('span');
+        split.dataset.gate = String(index + 1);
+        split.textContent = formatTime(ticks);
+        return split;
+      }));
+      sessionEl.hidden = !(model.sessionOnly && model.best !== null);
       const summary = run.outcome === 'finish'
-        ? `Finished in ${formatTime(run.ticks)}, ${medal(run.ticks, model.params.course)}. Best ${bestEl.textContent}.`
-        : `Time up — no finish. Best ${bestEl.textContent}.`;
+        ? `Finished in ${formatTime(run.ticks)}, ${medal(run.ticks, model.params.course)}. ${bestEl.textContent}.`
+        : `Time up — no finish. ${bestEl.textContent}.`;
       liveEl.textContent = '';
       liveEl.textContent = summary;
     }
@@ -847,6 +859,7 @@ export function createView(container) {
     if (next === null) return;
     currentLayout = next;
     root.classList.toggle('drift-narrow', width < NARROW_WIDTH);
+    startEl.style.top = next.fieldHeight >= 145 ? '20%' : '50%';
     canvas.style.width = `${next.fieldWidth}px`;
     canvas.style.height = `${next.fieldHeight}px`;
     canvas.width = Math.max(1, Math.round(next.canvasWidth));
@@ -861,12 +874,17 @@ export function createView(container) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    observer?.disconnect();
     lastModel = null;
     currentLayout = null;
     if (root.parentElement !== null) root.parentElement.removeChild(root);
   }
 
   container.appendChild(root);
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+    resize(root.clientWidth, root.clientHeight);
+  });
+  observer?.observe(root);
   const mountWidth = Number(container.clientWidth) || 0;
   const mountHeight = Number(container.clientHeight) || 0;
   if (mountWidth > 0 && mountHeight > 0) resize(mountWidth, mountHeight);

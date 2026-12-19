@@ -169,3 +169,33 @@ it('clears the session-only flag once the disk holds the faster ghost', () => {
     }
   }
 });
+it('retains the mounted best and never writes blind, even on a cold read failure', () => {
+  let disk = JSON.stringify(makeRecord(1600, [0, 0, 0]));
+  let blocked = false;
+  const setItem = vi.fn((_, value) => { disk = value; });
+  vi.stubGlobal('localStorage', {
+    getItem() {
+      if (blocked) throw Error('read denied');
+      return disk;
+    },
+    setItem,
+  });
+  try {
+    const store = createStore();
+    expect(store.read('wide').best.ticks).toBe(1600);
+    blocked = true;
+    store.save('wide', makeRecord(1800, [0, 0, 0]));
+    expect(store.read('wide').best.ticks).toBe(1600);
+    const cold = createStore();
+    cold.save('wide', makeRecord(1700, [0, 0, 0]));
+    expect(cold.read('wide').sessionOnly).toBe(true);
+    store.save('wide', makeRecord(1550, [0, 0, 0]));
+    expect(setItem).not.toHaveBeenCalled();
+    blocked = false;
+    expect(cold.read('wide').best.ticks).toBe(1600);
+    expect(store.read('wide').best.ticks).toBe(1550);
+    expect(store.read('wide').sessionOnly).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
