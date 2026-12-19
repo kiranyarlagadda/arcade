@@ -1,7 +1,7 @@
 /**
  * Echo Orchard browser input adapter.
  *
- * Converts raw event stamps into round-relative elapsed milliseconds and
+ * Converts raw event stamps into monotonic elapsed milliseconds and
  * delegates pad taps from scoped pointer, click and key events. Keeps no
  * game state of its own; it only normalizes timing and forwards taps.
  */
@@ -10,16 +10,16 @@
 const KEYS = { KeyA: 'A', KeyS: 'S', KeyD: 'D', KeyF: 'F' };
 
 /**
- * Normalize a raw event stamp into elapsed milliseconds against the round.
+ * Normalize a raw event stamp into monotonic milliseconds.
  *
- * Epoch instants (>= 1e12) are converted by subtracting the round origin;
- * smaller stamps are already round-relative. The result never runs ahead of
+ * Epoch instants (>= 1e12) are converted by subtracting the performance time origin;
+ * smaller stamps are already monotonic. The result never runs ahead of
  * the captured clock, and unusable stamps fall back to now.
  *
- * @param {number} stamp Raw event timestamp, epoch or round-relative.
+ * @param {number} stamp Raw event timestamp, epoch or monotonic.
  * @param {number} now performance.now() captured once at handler entry.
- * @param {number} timeOrigin performance.now() value of the round origin.
- * @returns {number} Elapsed milliseconds, clamped to now.
+ * @param {number} timeOrigin performance.timeOrigin.
+ * @returns {number} Monotonic milliseconds, clamped to now.
  */
 export function eventMs(stamp, now, timeOrigin) {
   if (!Number.isFinite(stamp) || stamp <= 0) return now;
@@ -38,11 +38,11 @@ export function eventMs(stamp, now, timeOrigin) {
  * simultaneous attempts are passed through without debouncing.
  *
  * @param {Element} root Container that owns the pads.
- * @param {(key: string, elapsed: number, now: number) => void} onPad Tap sink.
+ * @param {(key: string, at: number, now: number) => void} onPad Tap sink.
  * @returns {() => void} Unbind function removing every listener.
  */
 export function bindPads(root, onPad) {
-  const timeOrigin = performance.now();
+  const timeOrigin = performance.timeOrigin;
 
   const padFor = (event) => {
     const target = event.target;

@@ -385,6 +385,7 @@ export function advance(s, now) {
       && attempts === s.attempts
       && records === s.records
       && phase === s.phase
+      && phase !== 'answer'
     ) {
       return s;
     }
@@ -423,9 +424,10 @@ export function attempt(s, key, eventTime, now) {
   if (t.phase !== 'ready' && t.phase !== 'answer') return t;
   const tempo = TEMPOS[t.mode];
   if (eventTime < t.origin) return t;
-  const x = eventTime - t.origin - 12 * tempo.P - t.offset;
+  const elapsed = Math.round(eventTime - t.origin);
+  const x = elapsed - 12 * tempo.P - t.offset;
   if (x < -tempo.good || x >= 8 * tempo.P - tempo.good) return t;
-  const attempts = t.attempts.concat([[key, Math.round(eventTime - t.origin)]]);
+  const attempts = t.attempts.concat([[key, elapsed]]);
   return {
     ...t,
     attempts,

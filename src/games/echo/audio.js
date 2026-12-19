@@ -48,6 +48,7 @@ const ROUND_SPAN = 22;
 export function createAudio(element, params) {
   const sound = mountSound(element, 'echo', params.sound);
   let cursor = 0;
+  let previous = 0;
   let muted = !params.sound;
   let disposed = false;
 
@@ -70,6 +71,10 @@ export function createAudio(element, params) {
      *   and whether a calibration is live
      */
     pump(t, ctx) {
+      // A lookahead can submit pulse 22 many frames before the new row.
+      // Only carry it when the round-relative clock actually wraps.
+      if (t < previous) cursor = Math.max(0, cursor - ROUND_SPAN);
+      previous = t;
       const P = ctx.calibrating ? CALIBRATION_PULSE : TEMPOS[params.mode].P;
       const limit = ctx.calibrating ? 10 : ctx.final ? 22 : 23;
       while (cursor < limit && cursor * P <= t + LOOKAHEAD) {
@@ -82,7 +87,6 @@ export function createAudio(element, params) {
           sound.play(ctx.row[k - 2], 1, delay);
         }
       }
-      if (cursor >= limit) cursor = Math.max(0, cursor - ROUND_SPAN);
     },
 
     /** Plays one practice or accepted answer tap immediately. */
@@ -98,6 +102,7 @@ export function createAudio(element, params) {
      */
     reset(review = false) {
       sound.stop();
+      previous = 0;
       cursor = review ? 20 : 0;
     },
 

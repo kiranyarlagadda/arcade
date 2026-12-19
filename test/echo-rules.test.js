@@ -395,3 +395,11 @@ describe('echo rules', () => {
     expect(resumed.times).toEqual([]);
   });
 });
+it('updates live misses between phases and gates rounded integer times', () => {
+  const s = begin('grove', 0, 500.25);
+  const answer = advance(s, 7700.25);
+  expect(advance(answer, 7840.25).stats.missed).toBe(0);
+  expect(advance(answer, 7841.25).stats.missed).toBe(1);
+  expect(attempt(s, 'A', 7560.05, 7561).attempts).toEqual([['A', 7060]]);
+  expect(attempt(s, 'A', 12360.05, 12361).attempts).toEqual([]);
+});

@@ -53,9 +53,7 @@ describe('echo ui', () => {
 
   it('ECHO-07 normalizes epoch taps and suppresses compatibility clicks', () => {
     mount();
-    // The adapter takes the round origin from performance.now() at bind and
-    // the clock at each handler entry; the test pins both values.
-    vi.spyOn(performance, 'now').mockReturnValueOnce(ORIGIN).mockReturnValue(NOW);
+    vi.stubGlobal('performance', { timeOrigin: ORIGIN, now: () => NOW });
     const onPad = vi.fn();
     const unbind = bindPads(root, onPad);
 
@@ -114,7 +112,7 @@ describe('echo ui', () => {
     root.append(plain, pad);
     root.focus();
 
-    vi.spyOn(performance, 'now').mockReturnValueOnce(ORIGIN).mockReturnValue(NOW);
+    vi.stubGlobal('performance', { timeOrigin: ORIGIN, now: () => NOW });
     const onPad = vi.fn();
     const unbind = bindPads(root, onPad);
 
@@ -309,8 +307,15 @@ describe('echo ui', () => {
       handle.play.mockClear();
       audio.pump(13000, ctx);
       handle.play.mockClear();
-      audio.pump(13100, ctx);
+      for (const t of [13100, 13116, 13132, 13199]) audio.pump(t, ctx);
       audio.pump(0, ctx);
+      expect(handle.play.mock.calls).toEqual([['tick', 1, 100]]);
+
+      audio.reset();
+      handle.play.mockClear();
+      audio.pump(13000, ctx);
+      audio.pump(9, ctx);
+      audio.pump(500, ctx);
       expect(handle.play.mock.calls).toEqual([['tick', 1, 100]]);
 
       // Dispose once: the guard keeps a second dispose from reaching the
@@ -394,12 +399,18 @@ describe('echo ui', () => {
       for (const at of [1280, 1880, 2480, 3080, 3680, 4280]) {
         tap('KeyA', at);
       }
+      expect($('[data-action="use"]').hidden).toBe(true);
+      expect($('[data-action="retry"]').hidden).toBe(true);
       // At 6000 the candidate freezes and the frames stop.
       drainTo(6000);
       expect(pending).toBe(0);
       expect($('.echo-decision').textContent).toBe('Correction +80 ms');
       expect($('.echo-decision').hidden).toBe(false);
 
+      game.pause();
+      game.resume();
+      expect(states.at(-1)).toBe('idle');
+      expect(pending).toBe(0);
       // Use saves the correction in this instance; Play starts at 6100.
       click('use');
       expect(states.at(-1)).toBe('idle');
@@ -477,7 +488,7 @@ describe('echo ui', () => {
         offset: 0,
         origin: 0,
         round: 0,
-        phase: 'calibrating',
+        phase: 'decision',
         elapsed: 6000,
         attempts: [],
         records: [],
@@ -489,12 +500,12 @@ describe('echo ui', () => {
       });
       const button = (action) => root.querySelector(`button[data-action="${action}"]`);
 
-      // Three samples at the cutoff freeze no candidate: Use stays hidden
+      // Three samples at the cutoff freeze no candidate: Use stays disabled
       // while Retry and Reset remain on screen.
       view.render(calibration([1280, 1880, 2480]));
       expect(button('retry').hidden).toBe(false);
       expect(button('reset').hidden).toBe(false);
-      expect(button('use').hidden).toBe(true);
+      expect(button('use').disabled).toBe(true);
 
       // Both escapes still forward their actions to the host.
       button('retry').click();

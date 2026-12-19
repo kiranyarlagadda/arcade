@@ -96,10 +96,6 @@ export function create({ container, params, element }) {
   // instance owns a copy and advances it when setParams changes tempo.
   const audioParams = { mode: current.mode, sound: current.sound };
   const audio = createAudio(host, audioParams);
-  // The pad adapter normalizes stamps against the clock at bind, so the
-  // bind instant turns a normalized elapsed back into the absolute base
-  // the round origin lives in.
-  const bindClock = performance.now();
   const unbind = bindPads(host, onPad);
 
   let disposed = false;
@@ -175,7 +171,7 @@ export function create({ container, params, element }) {
   function pump() {
     if (!state) return;
     const calibrating = state.phase === 'calibrating';
-    if (!calibrating && state.phase === 'results') return;
+    if (state.phase === 'decision' || state.phase === 'results') return;
     audio.pump(Math.max(0, Math.round(clock - state.origin)), {
       row: calibrating ? '' : ROWS[state.round] || '',
       run: !calibrating,
@@ -199,7 +195,13 @@ export function create({ container, params, element }) {
   function sync(now) {
     const since = lastFrame ?? state.origin;
     if (state.phase === 'calibrating') {
-      if (now - since <= GAP_MS) return false;
+      if (now - since <= GAP_MS) {
+        if (Math.round(now - state.origin) >= CALIBRATION_MS) {
+          state = { ...state, phase: 'decision' };
+          stopFrames();
+        }
+        return false;
+      }
       state = recover(state, now);
       lastFrame = now;
       audio.reset();
@@ -251,7 +253,7 @@ export function create({ container, params, element }) {
     // render dispatched game-state; a listener may have paused,
     // restarted or disposed, and the generation says so.
     if (gen !== generation) return;
-    if (state && state.phase === 'calibrating' && clock - state.origin >= CALIBRATION_MS) {
+    if (state?.phase === 'decision') {
       // The cutoff freezes the candidate and ends the chain.
       stopFrames();
       return;
@@ -293,7 +295,6 @@ export function create({ container, params, element }) {
       };
     view.render(model);
     let next = HOST_STATES[phase] || 'idle';
-    if (phase === 'calibrating' && clock - state.origin >= CALIBRATION_MS) next = 'idle';
     if (paused) next = 'paused';
     publish(next);
   }
@@ -306,6 +307,7 @@ export function create({ container, params, element }) {
    */
   function start() {
     if (disposed) return;
+    const gen = generation;
     clock = performance.now();
     state = begin(tempoName(), offset, clock);
     // A fresh run may finish and report exactly once more.
@@ -314,8 +316,9 @@ export function create({ container, params, element }) {
     audio.reset();
     pump();
     render();
+    if (generation !== gen) return;
     if (typeof host.focus === 'function') host.focus();
-    schedule();
+    if (generation === gen) schedule();
   }
 
   /**
@@ -324,6 +327,7 @@ export function create({ container, params, element }) {
    */
   function startCalibration() {
     if (disposed) return;
+    const gen = generation;
     clock = performance.now();
     state = {
       mode: tempoName(),
@@ -340,7 +344,7 @@ export function create({ container, params, element }) {
     audio.reset();
     pump();
     render();
-    schedule();
+    if (generation === gen) schedule();
   }
 
   /**
@@ -350,31 +354,32 @@ export function create({ container, params, element }) {
    * the idle scene never touches the score.
    *
    * @param {string} key One of A, S, D or F
-   * @param {number} elapsed The adapter's normalized elapsed
+   * @param {number} at Monotonic event timestamp
    * @param {number} now The clock at handler entry
    */
-  function onPad(key, elapsed, now) {
+  function onPad(key, at, now) {
     // A suspended run blocks every gameplay input.
     if (disposed || pausedSnapshot) return;
     clock = now;
-    const at = bindClock + elapsed;
+    if (state?.phase === 'decision' || state?.phase === 'results') return;
     if (!state) {
-      if (practice.length < PRACTICE_MARKS) practice = practice.concat([key]);
+      practice = practice.concat(key).slice(-PRACTICE_MARKS);
       audio.hit(key);
       render();
       return;
     }
-    if (state.phase === 'calibrating') {
-      if (at < state.origin || now - state.origin >= CALIBRATION_MS) return;
-      if (sync(now)) return;
-      state = { ...state, times: state.times.concat([at - state.origin]) };
+    if (sync(now) || state.phase === 'decision') {
       render();
       return;
     }
-    if (sync(now)) return;
     if (at < state.origin) return;
-    audio.hit(key);
-    state = attempt(state, key, at, now);
+    if (state.phase === 'calibrating') {
+      state = { ...state, times: state.times.concat(Math.round(at - state.origin)) };
+    } else {
+      const next = attempt(state, key, at, now);
+      if (next.attempts.length > state.attempts.length) audio.hit(key);
+      state = next;
+    }
     render();
   }
 
@@ -405,7 +410,7 @@ export function create({ container, params, element }) {
       startCalibration();
       return;
     }
-    if (!state || state.phase !== 'calibrating') return;
+    if (state?.phase !== 'decision') return;
     const { candidate } = calibrate(state.times);
     if (action === 'retry') {
       startCalibration();
@@ -435,7 +440,7 @@ export function create({ container, params, element }) {
    */
   function pause() {
     if (disposed || pausedSnapshot) return;
-    if (!state || state.phase === 'results') return;
+    if (!state || state.phase === 'decision' || state.phase === 'results') return;
     generation += 1;
     stopFrames();
     pausedSnapshot = state;

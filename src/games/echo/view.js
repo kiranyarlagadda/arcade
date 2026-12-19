@@ -1,5 +1,5 @@
 /**
- * Echo Orchard orchard view. Builds the scoped light DOM once — HUD with
+ * Echo Orchard view. Builds the scoped light DOM once — HUD with
  * score, round, phase, apples and live counts, two aligned eight-cell
  * seed-pocket strips, four labelled SVG birds, the idle forked-twig
  * emblem, calibration flashes, a polite status region and the native pad buttons —
@@ -20,7 +20,7 @@
  * @module games/echo/view
  */
 
-import { ROWS, TEMPOS, calibrate, judge, summarize } from './rules.js';
+import { ROWS, TEMPOS, calibrate, judge } from './rules.js';
 
 /** The four singing birds, left to right, with their cartridge marks. */
 const BIRDS = [
@@ -32,13 +32,6 @@ const BIRDS = [
 
 /** Singing marks repeat above a singing bird for this many ms. */
 const SING_MS = 160;
-
-/** One run is scored out of this many points. */
-const MAX_SCORE = 4800;
-
-/** Calibration flashes land at 1200 + 600i ms for i in 0…7. */
-const FLASH_FIRST = 1200;
-const FLASH_STEP = 600;
 
 /** Phases in which the pads accept practice or answer taps. */
 const PAD_LIVE = new Set(['idle', 'ready', 'answer', 'calibrating']);
@@ -53,13 +46,9 @@ const PHASE_LABELS = {
   review: 'Review',
   results: 'Results',
   calibrating: 'Calibrate',
+  decision: 'Offset',
   paused: 'Paused',
 };
-
-/** Frozen fallback when a model carries no stats yet. */
-const ZERO_STATS = Object.freeze({
-  perfect: 0, good: 0, wrong: 0, missed: 0, extras: 0, score: 0, apples: 0, crown: false,
-});
 
 /**
  * Cartridge shape markup inside a 24×24 viewBox.
@@ -111,150 +100,100 @@ function cellMarkup(i) {
   );
 }
 
-/**
- * One labelled bird with its singing mark, body shape and letter.
- *
- * @param {{key:string,name:string,color:string,shape:string}} bird A BIRDS entry.
- * @returns {string} Bird markup.
- */
-function birdMarkup(bird) {
-  return (
-    '<div class="echo-bird" data-bird="' + bird.key + '" data-singing="false" role="img" aria-label="Bird ' + bird.key + ', ' + bird.name + '">' +
-    '<span class="echo-bird-sing" aria-hidden="true">' + shapeSvg(bird) + '<b>' + bird.key + '</b></span>' +
-    shapeSvg(bird, 'echo-bird-shape') +
-    '<span class="echo-bird-letter" aria-hidden="true">' + bird.key + '</span>' +
-    '</div>'
-  );
+/** Each pad is a perch. The crest, tail and breast distinguish the voices. */
+function padMarkup({key, color, shape, name}) {
+  const crest = {
+    A: 'M49 28Q32 8 56 21Q47 2 66 22',
+    S: 'M37 34L37 5L64 24',
+    D: 'M42 29L33 10L52 21L57 8L64 25',
+    F: 'M34 37Q22 9 49 23Q32 1 66 22',
+  }[key];
+  const bird = `
+    <path fill="currentColor" d="${crest}M41 63L7 76L19 60L9 58L38 49"/>
+    <path stroke="#ffb454" stroke-width="3" d="M51 69v11m12-11v11"/>
+    <path fill="currentColor" d="M23 57Q30 15 59 19Q82 19 82 45Q84 75 59 75Q36 75 23 57"/>
+    <path fill="#04050a" opacity=".84" d="M44 67Q46 44 67 44L82 46Q84 72 60 75Q51 75 44 67"/>
+    <g transform="translate(51 47)">${shapeMarkup(shape,color)}</g>
+    <path fill="#ffb454" d="M81 35L96 41L81 46"/>
+    <circle cx="67" cy="33" r="8" fill="#eef1f8"/><circle cx="69" cy="33" r="5"/><circle cx="70" cy="31" r="1.5" fill="white"/>
+    <g class="echo-wing"><path fill="#121729" opacity=".78" d="M54 45Q32 33 13 63Q41 70 54 45"/>
+      <path fill="none" stroke="currentColor" stroke-width="2" d="M24 59l12-7m-3 8 9-7"/></g>`;
+  return `<button type="button" class="echo-pad" data-pad="${key}" style="color:${color}" aria-label="Pad ${key}, ${name}">
+    <span class="echo-bird" data-bird="${key}" aria-hidden="true">
+      <span class="echo-song">${shapeSvg({shape,color})}${key}</span>
+      <svg viewBox="0 0 112 95">
+        <path fill="#778299" d="M0 76Q54 82 112 76V80Q53 88 0 79"/>
+        <path fill="#5eead4" d="M90 79Q93 64 107 65Q105 76 90 79M19 81Q26 92 38 89Q32 81 19 81"/>
+        ${key === 'D' ? `<g transform="translate(0 32) scale(.59)">${bird}</g><g transform="translate(112 32) scale(-.59 .59)">${bird}</g>`
+          : `<g transform="${key === 'F' ? 'translate(112 0) scale(-1 1)' : 'translate(2 0)'}">${bird}</g>`}
+      </svg>
+    </span>
+    <span class="echo-key">${shapeSvg({shape,color})}${key}</span>
+  </button>`;
 }
 
-/**
- * One pad button. Native, focusable and carrying its data-pad letter so
- * the input adapter can delegate taps; touch-action stays none.
- *
- * @param {{key:string,color:string,shape:string}} bird A BIRDS entry.
- * @returns {string} Pad markup.
- */
-function padMarkup(bird) {
-  return (
-    '<button type="button" class="echo-pad" data-pad="' + bird.key + '" aria-label="Pad ' + bird.key + '">' +
-    shapeSvg(bird) +
-    '<span aria-hidden="true">' + bird.key + '</span></button>'
-  );
-}
+const CSS = `
+.echo-root{position:relative;container-type:inline-size;display:grid;grid-template-rows:18% 27% 55%;width:100%;height:100%;padding:4px 6px;background:#04050a;color:#eef1f8;font:14px/1.1 ui-monospace,Menlo,monospace}
+.echo-root,.echo-root *{box-sizing:border-box}
+.echo-root [hidden]{display:none!important}
+.echo-hud,.echo-hud-line,.echo-apples,.echo-menu,.echo-middle,.echo-practice,.echo-key,.echo-song,.echo-flashes{display:flex;align-items:center;gap:5px}
+.echo-hud{display:grid;grid-template-columns:1fr auto;align-content:center;gap:3px;font-size:clamp(14px,2.6cqw,21px);letter-spacing:-.04em}
+.echo-hud-line{grid-column:1/-1;justify-content:space-between}
+.echo-phase-label,.echo-score{color:#ffb454}
+.echo-apples{padding-top:2px}
+.echo-apple{position:relative;border:1px solid #ffb454;border-radius:45% 45% 55% 55%;width:.84em;height:.8em}
+.echo-apple:before{content:"";position:absolute;left:45%;top:-4px;width:5px;height:3px;background:#5eead4;border-radius:100% 0}
+.echo-apple[data-filled=true]{background:#ff5c7a;border-color:#ff5c7a}
+.echo-apple[data-gold=true]:after{content:"";position:absolute;inset:22%;border-radius:50%;background:#ffdc70;box-shadow:0 0 6px #ffb454}
+.echo-middle{justify-content:space-between;gap:6px;font-size:clamp(14px,2.4cqw,19px)}
+.echo-practice,.echo-flashes{flex:1;justify-content:center;height:90%}
+.echo-emblem{height:100%;max-width:100%}
+.echo-practice-stamps:before{content:"";position:absolute;top:-4px;left:50%;width:16%;height:10%;border-radius:100% 0;background:#5eead4}
+.echo-practice-stamps{position:relative;display:grid;grid-template-columns:repeat(3,1fr);border:2px solid #ffb454;border-radius:45% 45% 55% 55%;height:95%;aspect-ratio:1;padding:3%;align-content:center}
+.echo-practice-stamps svg{width:100%}
+.echo-route{font:14px/1.1 system-ui;max-width:16em}
+.echo-btn,.echo-pad{appearance:none;min-height:44px;min-width:44px;background:#111626;border:1px solid #38425a;color:inherit;border-radius:10px;cursor:pointer;font:inherit}
+.echo-btn{padding:0 clamp(4px,1.6cqw,22px);height:clamp(44px,8cqw,62px)}
+.echo-btn[data-action=play],.echo-btn[data-action=again],.echo-btn[data-action=use]{color:#04050a;background:#ffb454;font-weight:bold}
+.echo-btn[aria-pressed=true]{color:#5eead4}
+.echo-btn[aria-pressed=false]{text-decoration:line-through}
+.echo-btn:disabled{opacity:.55}
+.echo-root button:focus-visible{outline:2px solid #eef1f8;outline-offset:-3px}
+.echo-root button:enabled:hover{border-color:#eef1f8}
+.echo-strips{flex:1;display:grid;gap:2px;height:94%;max-height:100px;grid-template-rows:2fr 3fr}
+.echo-strip,.echo-pads{display:grid;grid-template-columns:repeat(8,1fr);gap:2px}
+.echo-cell{display:grid;align-content:center;text-align:center;line-height:1;background:#101421;border-radius:5px;box-shadow:inset 0 0 0 1px #293146}
+.echo-cell-sub{font-size:clamp(11px,2cqw,16px)}
+.echo-cell[data-current=true],.echo-flash[data-lit=true]{box-shadow:inset 0 0 0 2px #eef1f8;background:#25314b}
+.echo-cell[data-kind=miss],.echo-cell[data-kind=wrong]{color:#ff5c7a}
+.echo-cell[data-kind=good]{color:#5eead4}
+.echo-cell[data-kind=perfect]{color:#ffb454}
+.echo-cell[data-rest=true] .echo-cell-mark{position:relative}
+.echo-cell[data-rest=true] .echo-cell-mark:before{content:"";position:absolute;inset:10% 20%;background:#5eead466;border-radius:100% 0;animation:echo-leaf .4s forwards}
+.echo-flash{display:inline-block;border:2px solid #5eead4;border-radius:50%;width:1.3em;height:1.3em}
+.echo-flash[data-lit=true]{border-color:#ffb454;box-shadow:0 0 6px #ffb454;background:#eef1f8}
+.echo-turn:not([hidden])~.echo-flash{background:transparent}
+.echo-status{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.echo-stats{display:flex;gap:2px 6px;flex-wrap:wrap;justify-content:center;letter-spacing:-.05em}
+.echo-pads{grid-template-columns:repeat(4,1fr);gap:clamp(4px,1cqw,12px)}
+.echo-pad{touch-action:none;position:relative;display:grid;grid-template-rows:74% 26%;padding:0;opacity:1;cursor:default;background:radial-gradient(ellipse at 50% 65%,color-mix(in srgb,currentColor 15%,#04050a),#0b0f1c 80%)}
+.echo-pad:enabled{cursor:pointer;border-color:color-mix(in srgb,currentColor 50%,#04050a)}
+.echo-pad:enabled:active,.echo-pad:has([data-singing=true]){box-shadow:inset 0 0 0 2px currentColor}
+.echo-bird{display:grid;grid-template-rows:23% 77%;height:100%}
+.echo-bird>svg{height:100%;width:100%}
+.echo-key,.echo-song{justify-content:center;font-weight:bold;font-size:clamp(14px,3cqw,28px)}
+.echo-key{border-top:1px solid #ffffff20;background:#04050a66;border-radius:0 0 9px 9px}
+.echo-key svg,.echo-song svg{width:1.2em;height:1.2em}
+.echo-song{visibility:hidden}
+.echo-bird[data-singing=true] .echo-song{visibility:visible;animation:echo-pop .16s}
+.echo-bird[data-singing=true] .echo-wing{transform-origin:52px 46px;animation:echo-flap .16s}
+@keyframes echo-pop{from{transform:scale(.7)}}
+@keyframes echo-flap{50%{transform:rotate(55deg)}}
+@keyframes echo-leaf{to{transform:translateY(2px) scaleY(.25)}}
+@media(prefers-reduced-motion:reduce){.echo-root *,.echo-root *:before{animation:none!important}}
+.echo-root[data-reduced-motion=true] *,.echo-root[data-reduced-motion=true] *:before{animation:none!important}
+`;
 
-/**
- * Scoped stylesheet. Every selector is prefixed so nothing leaks into the
- * host page; the 18/27/55 bands reserve the host's 3∶2 box and the small
- * width keeps two HUD lines with 14 px labels and 44 px targets.
- */
-const CSS = [
-  '.echo-root{position:relative;display:flex;flex-direction:column;gap:6px;box-sizing:border-box;width:100%;height:100%;min-height:0;overflow:hidden;padding:8px;background:#04050a;color:#eef1f8;font:14px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}',
-  '.echo-root *,.echo-root *::before,.echo-root *::after{box-sizing:border-box;}',
-  '.echo-root [hidden]{display:none !important;}',
-  '.echo-hud{flex:0 1 18%;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:center;gap:2px;}',
-  '.echo-hud-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;}',
-  '.echo-hud-line strong{font-weight:600;}',
-  '.echo-apples{display:inline-flex;align-items:center;gap:3px;}',
-  '.echo-apple{position:relative;width:11px;height:11px;border:1.5px solid #ffb454;border-radius:50%;}',
-  '.echo-apple::after{content:"";position:absolute;top:-3px;left:4px;width:1.5px;height:3px;background:#ffb454;}',
-  '.echo-apple[data-filled="true"]{background:#ffb454;}',
-  '.echo-phase-label{opacity:0.85;}',
-  '.echo-middle{flex:0 1 27%;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;gap:4px;}',
-  '.echo-strips{display:flex;flex-direction:column;gap:3px;}',
-  '.echo-strip{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;}',
-  '.echo-cell{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:22px;border:1px solid rgba(238,241,248,0.3);border-radius:5px;}',
-  '.echo-cell[data-current="true"]{border-color:#eef1f8;box-shadow:inset 0 0 0 1px #eef1f8;}',
-  '.echo-cell-mark{font-size:14px;line-height:1.1;}',
-  '.echo-cell-sub{font-size:11px;line-height:1.1;opacity:0.7;}',
-  '.echo-cell[data-kind="wrong"] .echo-cell-mark,.echo-cell[data-kind="miss"] .echo-cell-mark{color:#ff5c7a;}',
-  '.echo-cell[data-kind="perfect"] .echo-cell-mark{color:#ffb454;}',
-  '.echo-cell[data-kind="good"] .echo-cell-mark{color:#5eead4;}',
-  '.echo-flashes{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;}',
-  '.echo-flash{height:7px;border-radius:4px;border:1px solid rgba(238,241,248,0.3);}',
-  '.echo-flash[data-lit="true"]{background:#eef1f8;border-color:#eef1f8;}',
-  '.echo-birds{display:flex;justify-content:space-around;align-items:flex-end;gap:4px;}',
-  '.echo-bird{display:flex;flex-direction:column;align-items:center;gap:1px;}',
-  '.echo-bird-shape{width:26px;height:26px;display:block;}',
-  '.echo-bird-letter{font-size:12px;line-height:1;}',
-  '.echo-bird-sing{height:14px;display:flex;align-items:center;justify-content:center;gap:2px;visibility:hidden;}',
-  '.echo-bird[data-singing="true"] .echo-bird-sing{visibility:visible;animation:echo-sing 160ms ease-out;}',
-  '.echo-bird-sing svg{width:12px;height:12px;display:block;}',
-  '.echo-bird-sing b{font-size:11px;}',
-  '@keyframes echo-sing{from{transform:scale(0.7);}to{transform:scale(1);}}',
-  '.echo-feedback{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-height:18px;}',
-  '.echo-status{flex:1 1 auto;}',
-  '.echo-extras-wrap{display:inline-flex;align-items:center;gap:4px;}',
-  '.echo-extras{font-weight:600;}',
-  '.echo-decision{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;}',
-  '.echo-results{display:flex;flex-wrap:wrap;gap:2px 10px;}',
-  '.echo-menu{display:flex;flex-wrap:wrap;align-items:center;gap:6px;}',
-  '.echo-btn{min-height:44px;min-width:44px;padding:4px 10px;border:1px solid rgba(238,241,248,0.35);border-radius:8px;background:rgba(238,241,248,0.07);color:#eef1f8;font:inherit;font-size:14px;cursor:pointer;}',
-  '.echo-btn:focus-visible{outline:2px solid #eef1f8;outline-offset:2px;}',
-  '.echo-btn[aria-pressed="false"]{opacity:0.55;}',
-  '.echo-pads{flex:0 1 55%;min-height:0;display:grid;grid-template-columns:repeat(4,1fr);gap:6px;}',
-  '.echo-pad{touch-action:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:44px;border:1px solid rgba(238,241,248,0.35);border-radius:10px;background:rgba(238,241,248,0.06);color:#eef1f8;font:inherit;font-size:16px;cursor:pointer;}',
-  '.echo-pad:focus-visible{outline:2px solid #eef1f8;outline-offset:2px;}',
-  '.echo-pad:disabled{opacity:0.45;cursor:default;}',
-  '.echo-pad svg{width:26px;height:22px;display:block;}',
-  '.echo-practice{display:flex;align-items:center;gap:10px;}',
-  '.echo-emblem{width:40px;height:40px;}',
-  '.echo-practice-stamps{display:inline-flex;gap:4px;}',
-  '.echo-practice-stamps svg{width:14px;height:14px;display:block;}',
-  '@media (prefers-reduced-motion:reduce){.echo-root *,.echo-root *::before,.echo-root *::after{animation:none !important;transition:none !important;}.echo-bird-sing{transform:none !important;}}',
-  '.echo-root[data-reduced-motion="true"] *,.echo-root[data-reduced-motion="true"] *::before,.echo-root[data-reduced-motion="true"] *::after{animation:none !important;transition:none !important;}',
-  '.echo-root[data-reduced-motion="true"] .echo-bird-sing{transform:none !important;}',
-].join('\n');
-
-/**
- * Compose the polite status sentence for one phase.
- *
- * @param {string} phase Effective phase name.
- * @param {string} row Current call row.
- * @param {?{slots:Array,extras:number}} judgment Judge result, if any.
- * @param {object} stats Run stats.
- * @returns {string} Status text.
- */
-function statusText(phase, row, judgment, stats) {
-  switch (phase) {
-    case 'idle':
-      return 'Idle. Press Play to begin, or Calibrate.';
-    case 'count':
-      return 'Count in — wake the branch.';
-    case 'call':
-      return 'Listen to the call.';
-    case 'ready':
-      return 'Ready — your turn.';
-    case 'answer':
-      return 'Echo it back.';
-    case 'review': {
-      if (!judgment) return 'Review.';
-      const summary = summarize(row, judgment);
-      return 'Review — ' + summary.score + ' points, ' + summary.wrong + ' wrong, ' +
-        summary.missed + ' missed, ' + summary.extras + ' extra.';
-    }
-    case 'results':
-      return 'Run complete — ' + stats.score + ' points, ' + stats.apples + ' apples.';
-    case 'calibrating':
-      return 'Calibrating — tap any pad with each flash.';
-    default:
-      return '';
-  }
-}
-
-/**
- * Build the Echo Orchard view inside `container`.
- *
- * The DOM is created once and every later render only updates text and
- * data attributes, so pad and bird nodes stay stable across renders.
- * Menu buttons fire `onAction` with their action name from one delegated
- * click listener; pad taps reach the host through the data-pad buttons
- * rendered here. `dispose` removes the listener and the whole node, and
- * is safe to call twice.
- *
- * @param {Element} container Host element the view mounts into.
- * @param {(action: string) => void} onAction Menu action sink.
- * @returns {{render: (model: object) => void, dispose: () => void}}
- */
 export function createView(container, onAction) {
   const root = document.createElement('div');
   root.className = 'echo-root';
@@ -271,18 +210,22 @@ export function createView(container, onAction) {
     '    <span class="echo-score"><strong>Score</strong> 0 / 4800</span>',
     '    <span class="echo-round"><strong>Round</strong> 1 / 8</span>',
     '    <span class="echo-phase-label" aria-hidden="true"></span>',
-    '    <span class="echo-apples" role="img" aria-label="0 of 8 apples"></span>',
     '  </div>',
-    '  <div class="echo-hud-line echo-stats" hidden>',
+    '  <span class="echo-apples" role="img">' + '<span class="echo-apple"></span>'.repeat(8) + '</span>',
+    '  <span class="echo-hint"></span>',
+    '  <span class="echo-extras-wrap" hidden>Extras <span class="echo-extras"></span></span>',
+    '  <span class="echo-decision" hidden></span>',
+    '</div>',
+    '<div class="echo-middle">',
+    '  <div class="echo-stats" hidden>',
     '    <span>Perfect <span class="echo-stat" data-stat="perfect">0</span></span>',
     '    <span>Good <span class="echo-stat" data-stat="good">0</span></span>',
     '    <span>Wrong <span class="echo-stat" data-stat="wrong">0</span></span>',
     '    <span>Missed <span class="echo-stat" data-stat="missed">0</span></span>',
     '    <span>Extras <span class="echo-stat" data-stat="extras">0</span></span>',
     '  </div>',
-    '</div>',
-    '<div class="echo-middle">',
-    '  <div class="echo-flashes" hidden aria-hidden="true">',
+    '  <span class="echo-route" hidden>Recalibrate after changing audio</span>',
+    '  <div class="echo-flashes" hidden aria-hidden="true"><span class="echo-turn"></span>',
     ...Array.from({ length: 8 }, (_, i) => '<span class="echo-flash" data-flash="' + i + '"></span>'),
     '  </div>',
     '  <div class="echo-strips" hidden>',
@@ -301,17 +244,9 @@ export function createView(container, onAction) {
     '      <circle cx="16" cy="12" r="5" fill="none" stroke="#ffb454" stroke-width="1.5"></circle>',
     '      <path d="M12.88 10.2 A3.6 3.6 0 0 1 19.12 10.2 M13.92 10.8 A2.4 2.4 0 0 1 18.08 10.8 M14.96 11.4 A1.2 1.2 0 0 1 17.04 11.4" fill="none" stroke="#eef1f8" stroke-width="1" stroke-linecap="round"></path>',
     '    </svg>',
-    '    <span class="echo-practice-stamps" role="img" aria-label="No practice marks yet"></span>',
+    '    <span class="echo-practice-stamps" role="img" aria-label="Practice"></span>',
     '  </div>',
-    '  <div class="echo-birds">',
-    ...BIRDS.map(birdMarkup),
-    '  </div>',
-    '  <div class="echo-feedback">',
-    '    <span class="echo-status" role="status" aria-live="polite"></span>',
-    '    <span class="echo-extras-wrap" hidden>Extras <span class="echo-extras">0</span></span>',
-    '    <span class="echo-decision" hidden></span>',
-    '  </div>',
-    '  <div class="echo-results" hidden></div>',
+    '  <span class="echo-status" role="status" aria-live="polite"></span>',
     '  <div class="echo-menu">',
     '    <button type="button" class="echo-btn" data-action="play">Play</button>',
     '    <button type="button" class="echo-btn" data-action="calibrate">Calibrate</button>',
@@ -329,259 +264,124 @@ export function createView(container, onAction) {
 
   root.querySelector('style').textContent = CSS;
 
-  const $ = (selector) => root.querySelector(selector);
-  const $$ = (selector) => [...root.querySelectorAll(selector)];
-
-  // The apples are decorative glyphs; the wrapper carries the count.
-  const applesEl = $('.echo-apples');
-  applesEl.innerHTML = '<span class="echo-apple" aria-hidden="true"></span>'.repeat(8);
-
-  const statusEl = $('.echo-status');
-  const phaseLabelEl = $('.echo-phase-label');
-  const scoreEl = $('.echo-score');
-  const roundEl = $('.echo-round');
-  const statsLineEl = $('.echo-stats');
-  const flashesEl = $('.echo-flashes');
-  const flashEls = $$('.echo-flash');
-  const stripsEl = $('.echo-strips');
-  const expectedCells = $$('.echo-strip-expected .echo-cell');
-  const actualCells = $$('.echo-strip-actual .echo-cell');
-  const birdEls = $$('.echo-bird');
-  const practiceEl = $('.echo-practice');
-  const stampsEl = $('.echo-practice-stamps');
-  const extrasWrapEl = $('.echo-extras-wrap');
-  const extrasEl = $('.echo-extras');
-  const decisionEl = $('.echo-decision');
-  const resultsEl = $('.echo-results');
-  const padEls = $$('button.echo-pad');
-  const actionButtons = {
-    play: $('[data-action="play"]'),
-    calibrate: $('[data-action="calibrate"]'),
-    retry: $('[data-action="retry"]'),
-    use: $('[data-action="use"]'),
-    reset: $('[data-action="reset"]'),
-    sound: $('[data-action="sound"]'),
-    again: $('[data-action="again"]'),
-  };
-
-  const onClick = (event) => {
-    const target = event.target;
-    if (!target || typeof target.closest !== 'function') return;
-    const button = target.closest('button[data-action]');
-    if (!button || !root.contains(button)) return;
-    onAction(button.dataset.action);
+  const $ = selector => root.querySelector(selector);
+  const $$ = selector => [...root.querySelectorAll(selector)];
+  const actions = Object.fromEntries($$('.echo-btn').map(btn => [btn.dataset.action, btn]));
+  const pads = $$('.echo-pad');
+  const birds = $$('.echo-bird');
+  const apples = $$('.echo-apple');
+  const expected = $$('.echo-strip-expected .echo-cell');
+  const actual = $$('.echo-strip-actual .echo-cell');
+  const statsLine = $('.echo-stats');
+  const stamps = $('.echo-practice-stamps');
+  const status = $('.echo-status');
+  const onClick = event => {
+    const btn = event.target.closest?.('[data-action]');
+    if (btn && root.contains(btn)) onAction(btn.dataset.action);
   };
   root.addEventListener('click', onClick);
 
-  let disposed = false;
-
-  /**
-   * Paint one cell of a strip.
-   *
-   * @param {Element} cell Cell element.
-   * @param {string} mark Main mark text.
-   * @param {string} sub Secondary text (signed error at review).
-   * @param {string} kind Visual kind for styling.
-   * @param {boolean} current Whether this pocket is the current beat.
-   */
-  const paintCell = (cell, mark, sub, kind, current) => {
-    cell.querySelector('.echo-cell-mark').textContent = mark;
-    cell.querySelector('.echo-cell-sub').textContent = sub;
+  function paint(cell, mark, current, kind = '', sub = '') {
+    cell.firstElementChild.textContent = mark;
+    cell.lastElementChild.textContent = sub;
     cell.dataset.kind = kind;
     cell.dataset.current = String(current);
-  };
+    cell.dataset.rest = String(current && mark === '–');
+  }
 
-  /**
-   * Signed millisecond label, e.g. -140 or +55.
-   *
-   * @param {number} ms Signed milliseconds.
-   * @returns {string} Label text.
-   */
-  const signed = (ms) => (ms < 0 ? '-' + Math.abs(ms) : '+' + ms);
-
-  /**
-   * Render one snapshot into the built DOM.
-   *
-   * @param {object} model RunSnapshot plus elapsed (and optional sound,
-   *   practice and paused fields).
-   */
-  const render = (model) => {
-    if (disposed || !model) return;
-    const phase = model.phase || 'idle';
-
-    // Pause freezes the whole scene; only the announcement and the pad
-    // block change, and Sound plus the host Resume stay usable.
-    if (phase === 'paused' || model.paused === true) {
-      statusEl.textContent = 'Paused.';
-      phaseLabelEl.textContent = PHASE_LABELS.paused;
-      for (const pad of padEls) pad.disabled = true;
-      return;
-    }
-
-    const tempo = TEMPOS[model.mode] || TEMPOS.grove;
-    const row = typeof model.round === 'number' && ROWS[model.round] ? ROWS[model.round] : '';
-    const elapsed = Number.isFinite(model.elapsed) ? Math.round(model.elapsed) : 0;
-    const attempts = Array.isArray(model.attempts) ? model.attempts : [];
-    const stats = model.stats || ZERO_STATS;
-
-    // HUD.
-    scoreEl.textContent = 'Score ' + stats.score + ' / ' + MAX_SCORE;
-    roundEl.textContent = 'Round ' + Math.min((model.round || 0) + 1, ROWS.length) + ' / ' + ROWS.length;
-    phaseLabelEl.textContent = PHASE_LABELS[phase] || '';
-    const apples = stats.apples || 0;
-    applesEl.setAttribute('aria-label', apples + ' of ' + ROWS.length + ' apples');
-    [...applesEl.children].forEach((apple, i) => {
-      apple.dataset.filled = String(i < apples);
+  // The clock still advances every frame. Repaint only at visible edges
+  // so idle intervals between notes don't churn all sixteen cells.
+  let previous;
+  function render(model) {
+    const { phase, round = 0, elapsed = 0, stats, practice = [], paused } = model;
+    const { P, perfect, good } = TEMPOS[model.mode];
+    const row = ROWS[round];
+    const idle = phase === 'idle';
+    const result = phase === 'results';
+    const decision = phase === 'decision';
+    const sampling = phase === 'calibrating';
+    const review = phase === 'review';
+    const call = phase === 'call';
+    const ready = phase === 'ready' || phase === 'count';
+    const pulse = Math.floor(elapsed / P);
+    const sung = call && elapsed % P < SING_MS ? row[pulse - 2] : null;
+    const beat = sampling ? Math.floor(elapsed / 600) : pulse;
+    const paintKey = [phase, paused, round, beat, sung, model.sound, model.attempts,
+      model.records, model.practice, model.times, stats.missed];
+    if (previous && paintKey.every((value, i) => previous[i] === value)) return;
+    previous = paintKey;
+    const label = PHASE_LABELS[paused ? 'paused' : phase];
+    $('.echo-phase-label').textContent = label;
+    $('.echo-score').textContent = 'Score ' + stats.score + ' / 4800';
+    $('.echo-round').textContent = 'Round ' + Math.min(round + 1, 8) + ' / 8';
+    $('.echo-apples').setAttribute('aria-label', stats.apples + ' of 8 apples');
+    apples.forEach((apple, i) => {
+      apple.dataset.filled = String(!!model.records?.[i]?.clean);
+      apple.dataset.gold = String(!!model.records?.[i]?.gold);
     });
-    const showStats = phase !== 'idle' && phase !== 'calibrating';
-    statsLineEl.hidden = !showStats;
-    if (showStats) {
-      for (const stat of statsLineEl.querySelectorAll('.echo-stat')) {
-        stat.textContent = String(stats[stat.dataset.stat] || 0);
-      }
+    $('.echo-extras-wrap').hidden = !review;
+    statsLine.hidden = !result;
+    for (const stat of statsLine.querySelectorAll('.echo-stat')) {
+      stat.textContent = String(stats[stat.dataset.stat]);
     }
+    const hint = $('.echo-hint');
+    hint.textContent = result ? (stats.crown ? '♛ Crown · ' : '') + stats.apples + '/8 apples'
+      : idle ? 'Try a bird' : sampling ? 'Tap each flash' : call ? 'Remember' : phase === 'answer' ? 'Tap it back' : '';
+    hint.hidden = !hint.textContent;
+    birds.forEach((bird, i) => {
+      bird.dataset.singing = String(bird.dataset.bird === sung);
+      pads[i].disabled = paused || !PAD_LIVE.has(phase);
+    });
 
-    // Pads: live for practice, handover and answer taps only.
-    const padsLive = PAD_LIVE.has(phase);
-    for (const pad of padEls) pad.disabled = !padsLive;
-
-    // Singing marks derive from elapsed against each note onset.
-    const singing = new Set();
-    if (phase === 'call' && row.length === 8) {
-      for (let i = 0; i < 8; i += 1) {
-        if (row[i] === '.') continue;
-        const onset = (2 + i) * tempo.P;
-        if (elapsed >= onset && elapsed < onset + SING_MS) singing.add(row[i]);
-      }
+    $('.echo-strips').hidden = !(call || phase === 'answer' || review);
+    const judgment = phase === 'answer' || review
+      ? judge(row, model.attempts, P, perfect, good, model.offset) : null;
+    if (review) $('.echo-extras').textContent = String(judgment.extras);
+    for (let i = 0; i < 8; i++) {
+      const show = review || (call && i <= pulse - 2);
+      paint(expected[i], show ? (row[i] === '.' ? '–' : row[i]) : '', call && i === pulse - 2);
+      const slot = judgment?.slots[i];
+      const miss = review && row[i] !== '.';
+      const mark = slot ? slot[0] : review ? (miss ? '✕' : '–') : '';
+      const grade = slot ? slot[2] : miss ? 'miss' : '';
+      const error = review && slot ? (slot[1] >= 0 ? '+' : '') + slot[1] : '';
+      paint(actual[i], mark, phase === 'answer' && i === pulse - 12, review ? grade : '', error);
     }
-    for (const bird of birdEls) {
-      bird.dataset.singing = String(singing.has(bird.dataset.bird));
+    $('.echo-flashes').hidden = !sampling && !ready;
+    $('.echo-turn').hidden = !ready;
+    $('.echo-turn').textContent = phase === 'ready' ? 'Your turn' : 'Get ready';
+    $$('.echo-flash').forEach((flash, i) => {
+      flash.hidden = ready && i > 1;
+      flash.dataset.lit = String(i === (ready ? pulse % 2 : Math.floor(elapsed / 600) - 2));
+    });
+    $('.echo-practice').hidden = !idle;
+    if (idle) {
+      stamps.hidden = !practice.length;
+      $('.echo-emblem').toggleAttribute('hidden', !stamps.hidden);
+      stamps.innerHTML = practice.map(key => shapeSvg(BIRDS.find(b => b.key === key))).join('');
+      stamps.setAttribute('aria-label', 'Practice marks: ' + practice.join(', '));
     }
+    const { candidate, count } = decision ? calibrate(model.times) : {};
+    const correction = $('.echo-decision');
+    correction.hidden = !decision;
+    if (decision) correction.textContent = candidate == null ? count + '/6 samples'
+      : 'Correction ' + (candidate >= 0 ? '+' : '') + candidate + ' ms';
+    $('.echo-route').hidden = !decision;
+    actions.play.hidden = actions.calibrate.hidden = !idle;
+    actions.retry.hidden = actions.reset.hidden = actions.use.hidden = !decision;
+    actions.use.disabled = candidate == null;
+    actions.again.hidden = !result;
+    actions.sound.hidden = result || decision;
+    actions.sound.setAttribute('aria-pressed', String(model.sound !== false));
+    const announcement = decision ? correction.textContent : label;
+    if (status.textContent !== announcement) status.textContent = announcement;
+  }
 
-    // Strips: reveals grow with elapsed during the call, handover and
-    // answer clear the expected strip, review compares both.
-    stripsEl.hidden = phase === 'idle';
-    const judgment =
-      (phase === 'answer' || phase === 'review') && row.length === 8
-        ? judge(row, attempts, tempo.P, tempo.perfect, tempo.good, model.offset || 0)
-        : null;
-    let currentExpected = -1;
-    let currentActual = -1;
-    if (phase === 'call') currentExpected = Math.floor(elapsed / tempo.P) - 2;
-    if (phase === 'answer') currentActual = Math.floor(elapsed / tempo.P) - 12;
-
-    for (let i = 0; i < 8; i += 1) {
-      let mark = '';
-      if (phase === 'call' && row.length === 8 && elapsed >= (2 + i) * tempo.P) {
-        mark = row[i] === '.' ? '–' : row[i];
-      } else if (phase === 'review' && row.length === 8) {
-        mark = row[i] === '.' ? '–' : row[i];
-      }
-      paintCell(expectedCells[i], mark, '', 'empty', i === currentExpected);
-
-      let actualMark = '';
-      let actualSub = '';
-      let actualKind = 'empty';
-      if (judgment) {
-        const slot = judgment.slots[i];
-        if (slot) {
-          actualMark = slot[0];
-          if (phase === 'review') {
-            actualKind = slot[2];
-            actualSub = signed(slot[1]);
-          }
-        } else if (phase === 'review' && row.length === 8) {
-          if (row[i] === '.') {
-            actualMark = '–';
-          } else {
-            actualMark = '✕';
-            actualKind = 'miss';
-          }
-        }
-      }
-      paintCell(actualCells[i], actualMark, actualSub, actualKind, i === currentActual);
-    }
-
-    // Calibration flashes.
-    const calibrating = phase === 'calibrating';
-    flashesEl.hidden = !calibrating;
-    if (calibrating) {
-      flashEls.forEach((flash, i) => {
-        const start = FLASH_FIRST + FLASH_STEP * i;
-        flash.dataset.lit = String(elapsed >= start && elapsed < start + FLASH_STEP);
-      });
-    }
-
-    // Idle practice row: the forked-twig emblem and stamped breast marks.
-    const practice = Array.isArray(model.practice) ? model.practice : [];
-    practiceEl.hidden = phase !== 'idle';
-    if (phase === 'idle') {
-      stampsEl.innerHTML = practice
-        .map((key) => {
-          const bird = BIRDS.find((entry) => entry.key === key);
-          return bird ? shapeSvg(bird) : '';
-        })
-        .join('');
-      stampsEl.setAttribute(
-        'aria-label',
-        practice.length ? 'Practice marks: ' + practice.join(', ') : 'No practice marks yet',
-      );
-    }
-
-    // Feedback band: status, extras counter and the calibration decision.
-    statusEl.textContent = statusText(phase, row, judgment, stats);
-    const showExtras = phase === 'review';
-    extrasWrapEl.hidden = !showExtras;
-    if (showExtras && judgment) extrasEl.textContent = String(judgment.extras);
-
-    let candidate = null;
-    let sampleCount = 0;
-    if (calibrating) {
-      const result = calibrate(Array.isArray(model.times) ? model.times : []);
-      sampleCount = result.count;
-      candidate = result.candidate;
-    }
-    decisionEl.hidden = !calibrating;
-    if (calibrating) {
-      decisionEl.textContent = candidate === null
-        ? 'Tap any pad with each flash — ' + sampleCount + ' of 6 samples'
-        : 'Correction ' + signed(candidate) + ' ms';
-    }
-
-    // Complete results.
-    resultsEl.hidden = phase !== 'results';
-    if (phase === 'results') {
-      resultsEl.innerHTML =
-        '<span><strong>Score</strong> ' + stats.score + ' / ' + MAX_SCORE + '</span>' +
-        '<span><strong>Apples</strong> ' + apples + ' / ' + ROWS.length + '</span>' +
-        (stats.crown ? '<span><strong>Crown won!</strong></span>' : '') +
-        '<span>Perfect ' + stats.perfect + '</span>' +
-        '<span>Good ' + stats.good + '</span>' +
-        '<span>Wrong ' + stats.wrong + '</span>' +
-        '<span>Missed ' + stats.missed + '</span>' +
-        '<span>Extras ' + stats.extras + '</span>';
-    }
-
-    // Menu visibility.
-    actionButtons.play.hidden = phase !== 'idle';
-    actionButtons.calibrate.hidden = phase !== 'idle';
-    actionButtons.again.hidden = phase !== 'results';
-    actionButtons.sound.hidden = false;
-    actionButtons.sound.setAttribute('aria-pressed', String(model.sound !== false));
-    // Retry and Reset must survive an insufficient session so the player
-    // can still restart or save zero at the cutoff; only Use waits on a
-    // valid candidate.
-    actionButtons.retry.hidden = !calibrating;
-    actionButtons.use.hidden = !calibrating || candidate === null;
-    actionButtons.reset.hidden = !calibrating;
+  return {
+    render,
+    dispose() {
+      root.removeEventListener('click', onClick);
+      root.remove();
+    },
   };
-
-  const dispose = () => {
-    if (disposed) return;
-    disposed = true;
-    root.removeEventListener('click', onClick);
-    root.remove();
-  };
-
-  return { render, dispose };
 }
