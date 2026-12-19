@@ -5,7 +5,12 @@ import {
   splitDelta,
   medal,
   chooseBest,
+  encodePose,
+  ghostAt,
+  joinsTrail,
 } from '../src/games/drift/records.js';
+import { newRun, step } from '../src/games/drift/rules.js';
+import { GATES, COURSES } from '../src/games/drift/course.js';
 
 /**
  * Serialize a record whose final pose is `lastPose`: splits are 1 through 7
@@ -143,4 +148,80 @@ it('rejects corrupt poses and scores before rounding', () => {
   expect(faster).not.toBeNull();
   expect(chooseBest(best, faster)).toBe(faster);
   expect(chooseBest(null, faster)).toBe(faster);
+});
+
+it('replays all eight needle splits from unrounded steering', () => {
+  const needle = COURSES.needle;
+
+  /**
+   * One full needle replay from spawn. Each tick aims at the owed gate
+   * centre: the bearing comes from atan2 in degrees, the bearing-minus-
+   * heading error reduces into [-180, 180) with repeated ±360, and the
+   * unrounded run state feeds the next tick. Quantised poses are only
+   * ever recorded, never fed back into a step.
+   *
+   * @returns {{ run: import('../src/games/drift/rules.js').Run, poses: number[][] }}
+   */
+  const replay = () => {
+    let run = newRun();
+    const poses = [encodePose(run)];
+    for (let i = 0; i < 7200 && run.outcome === 'live'; i += 1) {
+      const gate = GATES[run.next];
+      const bearing = (Math.atan2(gate.y - run.y, gate.x - run.x) * 180) / Math.PI;
+      let error = bearing - run.h;
+      while (error >= 180) error -= 360;
+      while (error < -180) error += 360;
+      run = step(run, {
+        left: error < -1,
+        right: error > 1,
+        slide: Math.abs(error) > 45,
+        recover: false,
+      }, needle);
+      poses.push(encodePose(run));
+    }
+    return { run, poses };
+  };
+
+  const first = replay();
+  expect(first.run.ticks).toBe(1638);
+  expect(first.run.outcome).toBe('finish');
+  expect(first.run.splits).toEqual([145, 325, 545, 748, 991, 1211, 1396, 1638]);
+  expect(medal(first.run.ticks, 'needle')).toBe('gold');
+  expect(formatTime(first.run.ticks)).toBe('0:27.300');
+  expect(first.poses).toHaveLength(1639);
+
+  // The record round-trips through JSON without losing a literal.
+  const record = { ticks: first.run.ticks, splits: first.run.splits, poses: first.poses };
+  const roundtripped = JSON.parse(JSON.stringify(record));
+  expect(roundtripped).toEqual(record);
+  expect(ghostAt(roundtripped, 145)).toEqual({ x: 60.25, y: 0, h: 0 });
+  expect(roundtripped.poses[1638]).toEqual([-24041, 2000, 1780]);
+  expect(ghostAt(roundtripped, 1639)).toBeNull();
+
+  // A repeated replay is deterministic: identical poses, run for run.
+  const second = replay();
+  expect(second.poses).toEqual(first.poses);
+
+  // DRIFT-04 recovery replants at the gate 2 centre facing gate 3.
+  const recovered = step(
+    { ...newRun(), ticks: 400, x: 190, y: 120, next: 2, splits: [145, 325] },
+    { left: false, right: false, slide: false, recover: true },
+    needle,
+  );
+  expect(recovered.ticks).toBe(401);
+  expect(recovered.x).toBe(150);
+  expect(recovered.y).toBe(0);
+  expect(recovered.h).toBeCloseTo(70.709953781, 8);
+  expect(encodePose(recovered)).toEqual([15000, 0, 707]);
+
+  // Trails join across 0.55 metres and break over it: the recovery jump fails.
+  expect(joinsTrail([0, 0, 0], [55, 0, 0])).toBe(true);
+  expect(joinsTrail([19000, 12000, 0], [15000, 0, 707])).toBe(false);
+
+  // Encoding normalises negative zero to plain zero in every slot.
+  const nearZero = encodePose({ x: -0.004, y: -0.004, h: -0.004 });
+  expect(nearZero).toEqual([0, 0, 0]);
+  expect(Object.is(nearZero[0], 0)).toBe(true);
+  expect(Object.is(nearZero[1], 0)).toBe(true);
+  expect(Object.is(nearZero[2], 0)).toBe(true);
 });

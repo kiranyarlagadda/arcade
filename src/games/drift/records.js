@@ -1,5 +1,6 @@
 /**
- * Dusk Drift record boundary: validation, formatting and comparison.
+ * Dusk Drift record boundary: validation, formatting, comparison and
+ * ghost pose encoding.
  *
  * Pure module with no browser globals. Only completed runs produce record
  * candidates; malformed, oversized or non-string payloads are rejected as
@@ -129,4 +130,51 @@ export function chooseBest(old, candidate) {
   if (candidate === null || candidate === undefined) return old ?? null;
   if (old === null || old === undefined) return candidate;
   return candidate.ticks < old.ticks ? candidate : old;
+}
+
+/**
+ * Quantise a live pose into the stored integer triple: centimetres for
+ * position, tenths of a degree for heading. Negative zero is normalised
+ * to plain zero so no slot serialises as "-0". Quantised poses belong
+ * to records and ghosts only; never feed them back into a step.
+ *
+ * @param {{ x: number, y: number, h: number }} run Any state carrying a pose.
+ * @returns {[number, number, number]} The integer triple.
+ */
+export function encodePose(run) {
+  const quantise = (value, scale) => {
+    const rounded = Math.round(value * scale);
+    return rounded === 0 ? 0 : rounded;
+  };
+  return [quantise(run.x, 100), quantise(run.y, 100), quantise(run.h, 10)];
+}
+
+/**
+ * Decode the pose stored at one exact tick of a record. An absent or
+ * out-of-range index comes back as null.
+ *
+ * @param {Record|null} record A parsed record.
+ * @param {number} tick The exact tick index.
+ * @returns {{ x: number, y: number, h: number }|null} The decoded pose.
+ */
+export function ghostAt(record, tick) {
+  if (record === null || record === undefined || !Array.isArray(record.poses)) return null;
+  const pose = record.poses[tick];
+  if (!Array.isArray(pose) || pose.length !== 3) return null;
+  return { x: pose[0] / 100, y: pose[1] / 100, h: pose[2] / 10 };
+}
+
+/**
+ * Decide whether two consecutive poses may stay connected by one trail.
+ * Distance is measured between the decoded positions in metres; a gap
+ * over 0.55 — a recovery replant above all — breaks the connection.
+ *
+ * @param {[number, number, number]} previous The encoded pose before the gap.
+ * @param {[number, number, number]} current The encoded pose after the gap.
+ * @returns {boolean} True when the trail may join the two poses.
+ */
+export function joinsTrail(previous, current) {
+  const dx = previous[0] / 100 - current[0] / 100;
+  const dy = previous[1] / 100 - current[1] / 100;
+  return Math.sqrt(dx * dx + dy * dy) <= 0.55;
 }
