@@ -510,4 +510,315 @@ describe('echo ui', () => {
       host.remove();
     }
   });
+
+  it('ECHO-11 resumes reviews without harvesting twice', async () => {
+    // Stated preconditions, as in ticket 10: a focusable host, grove
+    // params and the frame clock drained one queued callback per 20 ms.
+    // Every instant below is a multiple of 20, so boundaries land
+    // exactly, and the clock is only moved directly while no frame is
+    // queued. The shared engine is stubbed through mountSound in this
+    // test only, so no real engine, audio context or unlock listener
+    // attaches and exactly one disposal stays observable.
+    const host = document.createElement('div');
+    host.tabIndex = 0;
+    document.body.append(host);
+    host.focus();
+
+    let clock = 0;
+    let frameCb = null;
+    let pending = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    vi.stubGlobal('requestAnimationFrame', (cb) => {
+      pending += 1;
+      frameCb = cb;
+      return pending;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {
+      pending = 0;
+      frameCb = null;
+    });
+    const drain = () => {
+      clock += 20;
+      const cb = frameCb;
+      frameCb = null;
+      if (cb) {
+        pending -= 1;
+        cb(clock);
+      }
+    };
+    const drainTo = (target) => {
+      while (clock < target) drain();
+    };
+
+    const handle = {
+      play: vi.fn(),
+      setEnabled: vi.fn(),
+      unlock: vi.fn(),
+      stop: vi.fn(),
+      dispose: vi.fn(),
+    };
+    const mountSpy = vi.spyOn(soundEngine, 'mountSound').mockReturnValue(handle);
+
+    // Every lifecycle event the host would see, recorded for the
+    // state-sequence and single-result assertions below.
+    const states = [];
+    const results = [];
+    host.addEventListener('game-state', (event) => states.push(event.detail.state));
+    host.addEventListener('game-result', (event) => results.push(event.detail));
+
+    let game = null;
+    try {
+      const { create } = await import('../src/games/echo/index.js');
+      game = create({
+        container: host,
+        params: { mode: 'grove', sound: true },
+        element: host,
+      });
+      expect(states).toEqual(['idle']);
+
+      const $ = (selector) => host.querySelector(selector);
+      // Every tap drains the queued frames up to its instant first, so
+      // the frame clock never falls more than 20 ms behind the tap.
+      const tap = (code, at) => {
+        drainTo(at);
+        host.dispatchEvent(synthetic('keydown', at, { code }));
+      };
+
+      // Play at 0.
+      $('button[data-action="play"]').click();
+      expect(document.activeElement).toBe(host);
+      expect(states.at(-1)).toBe('countdown');
+
+      // Pause at 1500, inside the call.
+      drainTo(1500);
+      expect(states.at(-1)).toBe('running');
+      game.pause();
+      expect(states.at(-1)).toBe('paused');
+      // A second pause is redundant and ignored.
+      game.pause();
+      expect(states.at(-1)).toBe('paused');
+      // Gameplay input stays blocked while paused: the tap never
+      // reaches the scheduler, so no tap voice leaves the engine.
+      handle.play.mockClear();
+      host.dispatchEvent(synthetic('keydown', 1500, { code: 'KeyA' }));
+      expect(handle.play).not.toHaveBeenCalled();
+
+      // Resume twice at 5000: the count-in replays once from the
+      // resume instant, and the second call is redundant.
+      clock = 5000;
+      game.resume();
+      expect(states.at(-1)).toBe('countdown');
+      // The callback the resume queued; every later pause, reset or
+      // teardown retires it for good.
+      const staleFrame = frameCb;
+      game.resume();
+      expect(states.at(-1)).toBe('countdown');
+      expect(pending).toBe(1);
+
+      // The recovered count-in holds until 6200, where bird A first
+      // sings the call.
+      drainTo(6180);
+      expect(states.at(-1)).toBe('countdown');
+      drainTo(6200);
+      expect($('[data-bird="A"]').dataset.singing).toBe('true');
+      expect(states.at(-1)).toBe('running');
+
+      // Hit A, S and A exactly on their centers: 7200, 8400 and 9600
+      // elapsed from the recovered origin of 5000.
+      tap('KeyA', 12200);
+      tap('KeyS', 13400);
+      tap('KeyA', 14600);
+
+      // The review commits 400 at 17000; the pause lands at 17100
+      // inside the review.
+      drainTo(17000);
+      expect($('.echo-score').textContent).toBe('Score 400 / 4800');
+      drainTo(17100);
+      game.pause();
+      expect(states.at(-1)).toBe('paused');
+
+      // Resume at 30000: the review's two pulses replay from the
+      // resume instant without harvesting again, so the score holds
+      // 400 through 31199 — the last frame on the grid is 31180.
+      clock = 30000;
+      game.resume();
+      expect(states.at(-1)).toBe('running');
+      expect($('.echo-score').textContent).toBe('Score 400 / 4800');
+      drainTo(31180);
+      expect($('.echo-score').textContent).toBe('Score 400 / 4800');
+
+      // Round 2 opens at 31200.
+      drainTo(31200);
+      expect($('.echo-round').textContent).toBe('Round 2 / 8');
+
+      // Muting at 31300 preserves the round. Round 2 opened at 31200
+      // and its count-in holds the host on countdown until the call at
+      // 32400; only a tempo change resets to idle.
+      drainTo(31300);
+      game.setParams({ sound: false });
+      expect(states.at(-1)).toBe('countdown');
+      expect($('.echo-round').textContent).toBe('Round 2 / 8');
+      expect(handle.setEnabled).toHaveBeenCalledWith(false);
+
+      // A tempo change at 31400 resets to idle mid-round, clearing the
+      // score.
+      drainTo(31400);
+      game.setParams({ mode: 'dusk' });
+      expect(states.at(-1)).toBe('idle');
+      expect($('.echo-score').textContent).toBe('Score 0 / 4800');
+
+      // The retired frame callback stays retired; disposing twice keeps
+      // exactly one disposal, no surviving frames, no children and no
+      // result for the abandoned run.
+      staleFrame();
+      game.dispose();
+      game.dispose();
+      expect(pending).toBe(0);
+      expect(host.children).toHaveLength(0);
+      expect(handle.dispose).toHaveBeenCalledTimes(1);
+      expect(results).toEqual([]);
+    } finally {
+      game?.dispose();
+      mountSpy.mockRestore();
+      vi.unstubAllGlobals();
+      host.remove();
+    }
+  });
+
+  it('ECHO-11 keeps one result when a listener restarts during results', async () => {
+    // Stated preconditions, as in the gate above: a focusable host,
+    // grove params with sound on, the frame clock drained one queued
+    // callback per 20 ms and the shared engine stubbed through
+    // mountSound, so no real engine, audio context or unlock listener
+    // attaches. Every instant below is a multiple of 20, so boundaries
+    // land exactly, and the clock is only moved directly while no
+    // frame is queued.
+    const host = document.createElement('div');
+    host.tabIndex = 0;
+    document.body.append(host);
+    host.focus();
+
+    let clock = 0;
+    let frameCb = null;
+    let pending = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    vi.stubGlobal('requestAnimationFrame', (cb) => {
+      pending += 1;
+      frameCb = cb;
+      return pending;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {
+      pending = 0;
+      frameCb = null;
+    });
+    const drain = () => {
+      clock += 20;
+      const cb = frameCb;
+      frameCb = null;
+      if (cb) {
+        pending -= 1;
+        cb(clock);
+      }
+    };
+    const drainTo = (target) => {
+      while (clock < target) drain();
+    };
+
+    const handle = {
+      play: vi.fn(),
+      setEnabled: vi.fn(),
+      unlock: vi.fn(),
+      stop: vi.fn(),
+      dispose: vi.fn(),
+    };
+    const mountSpy = vi.spyOn(soundEngine, 'mountSound').mockReturnValue(handle);
+
+    // Every lifecycle event the host would see, recorded for the
+    // state-sequence and single-result assertions below. The listener
+    // under test restarts the game the moment a results transition
+    // publishes, once armed.
+    const states = [];
+    const results = [];
+    let restartOnResults = false;
+    let game = null;
+    host.addEventListener('game-state', (event) => {
+      states.push(event.detail.state);
+      if (event.detail.state === 'results' && restartOnResults) game.restart();
+    });
+    host.addEventListener('game-result', (event) => results.push(event.detail));
+
+    try {
+      const { create } = await import('../src/games/echo/index.js');
+      game = create({
+        container: host,
+        params: { mode: 'grove', sound: true },
+        element: host,
+      });
+
+      const $ = (selector) => host.querySelector(selector);
+      // Every tap drains the queued frames up to its instant first, so
+      // the frame clock never falls more than 20 ms behind the tap.
+      const tap = (code, at) => {
+        drainTo(at);
+        host.dispatchEvent(synthetic('keydown', at, { code }));
+      };
+
+      // Run one finishes unopposed: play at 0, round one's three notes
+      // hit exactly on their centers — 7200, 8400 and 9600 elapsed —
+      // for a clean 400, and the remaining seven rows run their fixed
+      // course untouched. The run reaches results at 105600 and owes
+      // exactly one result carrying the run's stats and the new best.
+      $('button[data-action="play"]').click();
+      expect(states.at(-1)).toBe('countdown');
+      tap('KeyA', 7200);
+      tap('KeyS', 8400);
+      tap('KeyA', 9600);
+      drainTo(105600);
+      expect(states.at(-1)).toBe('results');
+      expect(states.filter((state) => state === 'results')).toHaveLength(1);
+      expect(pending).toBe(0);
+      expect(results).toHaveLength(1);
+      expect(results[0]).toEqual({
+        name: 'echo',
+        mode: 'grove',
+        stats: {
+          perfect: 3, good: 0, wrong: 0, missed: 37, extras: 0,
+          score: 400, apples: 1, crown: false,
+        },
+        best: 400,
+      });
+
+      // Run two re-opens at 105600 and runs the same eight rows
+      // untouched. This time the armed listener restarts the game
+      // inside the results dispatch: the transition still publishes,
+      // the latched report still leaves the host exactly once with the
+      // best run one earned, and the restart retires the chain for
+      // good — no frame is rescheduled.
+      game.restart();
+      expect(states.at(-1)).toBe('idle');
+      restartOnResults = true;
+      $('button[data-action="play"]').click();
+      expect(states.at(-1)).toBe('countdown');
+      drainTo(211200);
+      expect(states.at(-2)).toBe('results');
+      expect(states.at(-1)).toBe('idle');
+      expect(states.filter((state) => state === 'results')).toHaveLength(2);
+      expect(pending).toBe(0);
+      expect(results).toHaveLength(2);
+      expect(results[1]).toEqual({
+        name: 'echo',
+        mode: 'grove',
+        stats: {
+          perfect: 0, good: 0, wrong: 0, missed: 40, extras: 0,
+          score: 0, apples: 0, crown: false,
+        },
+        best: 400,
+      });
+    } finally {
+      game?.dispose();
+      mountSpy.mockRestore();
+      vi.unstubAllGlobals();
+      host.remove();
+    }
+  });
 });

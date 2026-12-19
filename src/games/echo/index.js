@@ -7,6 +7,12 @@
  * session freezes its candidate at the cutoff before a run begins. The
  * correction stays in memory for this mount, practice never touches the
  * score, and dispose retires every owned resource.
+ *
+ * The lifetime wraps that core: the host drives pause, resume, restart
+ * and setParams through the returned controls, a generation counter
+ * retires every queued frame the moment the instance is suspended,
+ * reset or torn down, and the run's finish latches before its single
+ * game-result leaves the host.
  */
 
 import { createAudio } from './audio.js';
@@ -68,12 +74,28 @@ const HOST_STATES = {
  *
  * @param {{container: HTMLElement, params: {mode?: 'grove'|'dusk', sound?: boolean}, element: HTMLElement}} host
  *   the mount point, the declared params and the arcade element
- * @returns {{dispose: () => void}} the instance controls
+ * @returns {{
+ *   pause: () => void,
+ *   resume: () => void,
+ *   restart: () => void,
+ *   setParams: (next: {mode?: 'grove'|'dusk', sound?: boolean}) => void,
+ *   dispose: () => void
+ * }} the instance controls
  */
 export function create({ container, params, element }) {
   const host = element || container;
+  // The instance runs under its own merged params, seeded from the
+  // declared schema so an absent or invalid key falls back to the
+  // meta.params default.
+  let current = {
+    mode: TEMPOS[params.mode] ? params.mode : meta.params.mode.default,
+    sound: params.sound !== false,
+  };
   const view = createView(container, onAction);
-  const audio = createAudio(host, params);
+  // The scheduler reads the tempo from the object it is handed, so the
+  // instance owns a copy and advances it when setParams changes tempo.
+  const audioParams = { mode: current.mode, sound: current.sound };
+  const audio = createAudio(host, audioParams);
   // The pad adapter normalizes stamps against the clock at bind, so the
   // bind instant turns a normalized elapsed back into the absolute base
   // the round origin lives in.
@@ -89,16 +111,24 @@ export function create({ container, params, element }) {
   let clock = 0;
   /** The correction this mount earned, in integer milliseconds. */
   let offset = 0;
-  let soundOn = params.sound !== false;
+  let soundOn = current.sound;
   /** Idle breast marks stamped in tap order. */
   let practice = [];
   /** The queued animation frame, 0 when none is pending. */
   let frameId = 0;
   /** The host status last published. */
   let published = null;
+  /** Bumped by every pause, reset and teardown; retires queued frames. */
+  let generation = 0;
+  /** The snapshot saved at pause, or null while no run is suspended. */
+  let pausedSnapshot = null;
+  /** Latches the current run's single game-result emission. */
+  let finished = false;
+  /** The highest score this mount earned per mode, current run included. */
+  const best = {};
 
-  /** The tempo preset in force, falling back to grove. */
-  const tempoName = () => (TEMPOS[params.mode] ? params.mode : 'grove');
+  /** The tempo preset in force. */
+  const tempoName = () => current.mode;
 
   /**
    * Publishes one host status, and only when it changes.
@@ -120,7 +150,13 @@ export function create({ container, params, element }) {
   /** Queues the next frame of the chain, at most one at a time. */
   function schedule() {
     if (disposed || frameId) return;
-    frameId = requestAnimationFrame(frame);
+    const gen = generation;
+    // The generation rides along: a frame queued before a pause, reset
+    // or teardown is stale by the time it fires and never reschedules.
+    frameId = requestAnimationFrame(() => {
+      if (gen !== generation) return;
+      frame(gen);
+    });
   }
 
   /** Retires the queued frame, if any. */
@@ -180,7 +216,7 @@ export function create({ container, params, element }) {
   }
 
   /** One frame of the chain: advance before anything is judged, then paint. */
-  function frame() {
+  function frame(gen) {
     frameId = 0;
     if (disposed) return;
     if (!state) {
@@ -193,8 +229,29 @@ export function create({ container, params, element }) {
       lastFrame = clock;
       pump();
     }
+    // The finished run latches before the transition publishes: a
+    // listener may restart or dispose during that dispatch, and the
+    // captured report still leaves the host exactly once.
+    const finishing = state.phase === 'results';
+    const report = finishing ? latchFinish() : null;
     render();
-    if (state.phase === 'calibrating' && clock - state.origin >= CALIBRATION_MS) {
+    if (finishing) {
+      if (report) {
+        host.dispatchEvent(
+          new CustomEvent('game-result', {
+            detail: report,
+            bubbles: true,
+            composed: true,
+          }),
+        );
+      }
+      // The chain is at rest at results whatever the listeners did.
+      return;
+    }
+    // render dispatched game-state; a listener may have paused,
+    // restarted or disposed, and the generation says so.
+    if (gen !== generation) return;
+    if (state && state.phase === 'calibrating' && clock - state.origin >= CALIBRATION_MS) {
       // The cutoff freezes the candidate and ends the chain.
       stopFrames();
       return;
@@ -204,17 +261,21 @@ export function create({ container, params, element }) {
 
   /**
    * Paints the live snapshot — or the idle scene before one exists — and
-   * publishes the host status its phase maps to.
+   * publishes the host status its phase maps to. A suspended run
+   * publishes paused literally and freezes the scene through the view;
+   * a frozen calibration decision publishes idle.
    */
   function render() {
     if (disposed) return;
     const phase = state ? state.phase : 'idle';
+    const paused = Boolean(pausedSnapshot);
     const model = state
       ? {
         ...state,
         elapsed: Math.max(0, Math.round(clock - state.origin)),
         sound: soundOn,
         practice,
+        paused,
       }
       : {
         mode: tempoName(),
@@ -228,9 +289,13 @@ export function create({ container, params, element }) {
         elapsed: 0,
         sound: soundOn,
         practice,
+        paused: false,
       };
     view.render(model);
-    publish(HOST_STATES[phase] || 'idle');
+    let next = HOST_STATES[phase] || 'idle';
+    if (phase === 'calibrating' && clock - state.origin >= CALIBRATION_MS) next = 'idle';
+    if (paused) next = 'paused';
+    publish(next);
   }
 
   /**
@@ -243,6 +308,8 @@ export function create({ container, params, element }) {
     if (disposed) return;
     clock = performance.now();
     state = begin(tempoName(), offset, clock);
+    // A fresh run may finish and report exactly once more.
+    finished = false;
     lastFrame = clock;
     audio.reset();
     pump();
@@ -287,7 +354,8 @@ export function create({ container, params, element }) {
    * @param {number} now The clock at handler entry
    */
   function onPad(key, elapsed, now) {
-    if (disposed) return;
+    // A suspended run blocks every gameplay input.
+    if (disposed || pausedSnapshot) return;
     clock = now;
     const at = bindClock + elapsed;
     if (!state) {
@@ -320,18 +388,21 @@ export function create({ container, params, element }) {
    */
   function onAction(action) {
     if (disposed) return;
+    if (action === 'sound') {
+      soundOn = !soundOn;
+      current.sound = soundOn;
+      audio.enable(soundOn);
+      render();
+      return;
+    }
+    // A suspended run keeps only its sound toggle usable.
+    if (pausedSnapshot) return;
     if (action === 'play' || action === 'again') {
       start();
       return;
     }
     if (action === 'calibrate') {
       startCalibration();
-      return;
-    }
-    if (action === 'sound') {
-      soundOn = !soundOn;
-      audio.enable(soundOn);
-      render();
       return;
     }
     if (!state || state.phase !== 'calibrating') return;
@@ -356,12 +427,124 @@ export function create({ container, params, element }) {
   }
 
   /**
-   * Retires the instance: the chain stops, the pad listeners go, the view
-   * node leaves the host and the shared engine closes. Safe twice.
+   * Suspends the live run: the generation retires every queued frame,
+   * the frames cancel, the engine stops its queued voices and the
+   * snapshot waits for a resume that recovers exactly once. A second
+   * pause, or a pause with nothing live to suspend, is redundant and
+   * ignored.
+   */
+  function pause() {
+    if (disposed || pausedSnapshot) return;
+    if (!state || state.phase === 'results') return;
+    generation += 1;
+    stopFrames();
+    pausedSnapshot = state;
+    audio.reset();
+    render();
+  }
+
+  /**
+   * Recovers the suspended run exactly once: recover re-anchors the
+   * snapshot at the resume instant regardless of any gap, the audio
+   * rewinds for the replayed work and the chain restarts. A resume
+   * with nothing suspended is redundant and ignored.
+   */
+  function resume() {
+    if (disposed || !pausedSnapshot) return;
+    const gen = generation;
+    const snapshot = pausedSnapshot;
+    pausedSnapshot = null;
+    clock = performance.now();
+    state = recover(snapshot, clock);
+    lastFrame = clock;
+    audio.reset(state.phase === 'review');
+    pump();
+    render();
+    // render dispatched game-state; a listener may have acted, and the
+    // generation says so before the chain restarts.
+    if (gen !== generation) return;
+    schedule();
+  }
+
+  /**
+   * Clears the run back to the idle scene, keeping the correction and
+   * every per-mode best. The generation retires queued frames and the
+   * engine stops before the scene repaints; a suspended run stops
+   * being suspended.
+   */
+  function resetToIdle() {
+    generation += 1;
+    stopFrames();
+    audio.reset();
+    pausedSnapshot = null;
+    finished = false;
+    state = null;
+    lastFrame = null;
+    render();
+  }
+
+  /** The host restart control: the run clears to idle. */
+  function restart() {
+    if (disposed) return;
+    resetToIdle();
+  }
+
+  /**
+   * Merges new params over the live ones. A sound change reaches the
+   * shared engine at once; a tempo change resets the run to idle even
+   * while it is suspended, and the scheduler's tempo copy advances
+   * with it.
+   *
+   * @param {{mode?: 'grove'|'dusk', sound?: boolean}} [next] the params
+   *   to merge over the current ones
+   */
+  function setParams(next) {
+    if (disposed) return;
+    const merged = { ...current, ...next };
+    const mode = TEMPOS[merged.mode] ? merged.mode : meta.params.mode.default;
+    const sound = merged.sound !== false;
+    const tempoChanged = mode !== current.mode;
+    const soundChanged = sound !== soundOn;
+    current = { mode, sound };
+    audioParams.mode = mode;
+    if (soundChanged) {
+      soundOn = sound;
+      audio.enable(soundOn);
+    }
+    if (tempoChanged) resetToIdle();
+    else if (soundChanged) render();
+  }
+
+  /**
+   * Latches the finished run before its transition publishes: the latch
+   * sets, the mode's best absorbs the final score and the report is
+   * captured, so a listener that restarts or disposes during the
+   * game-state dispatch cannot cost the run its single result.
+   *
+   * @returns {object|null} the captured report, or null when the run
+   *   has already latched
+   */
+  function latchFinish() {
+    if (finished || !state) return null;
+    finished = true;
+    best[state.mode] = Math.max(best[state.mode] || 0, state.stats.score);
+    return {
+      name: 'echo',
+      mode: state.mode,
+      stats: state.stats,
+      best: best[state.mode],
+    };
+  }
+
+  /**
+   * Retires the instance: the generation invalidates, the chain stops,
+   * the pad listeners go, the view node leaves the host and the shared
+   * engine closes. Safe twice.
    */
   function dispose() {
     if (disposed) return;
     disposed = true;
+    generation += 1;
     stopFrames();
     unbind();
     view.dispose();
@@ -372,5 +555,5 @@ export function create({ container, params, element }) {
   // control can act; the host owns game-ready.
   render();
 
-  return { dispose };
+  return { pause, resume, restart, setParams, dispose };
 }
