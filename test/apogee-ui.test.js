@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { initial, step } from '../src/games/apogee/rules.js';
 import { draw, layout, scene } from '../src/games/apogee/render.js';
+import { createClock } from '../src/games/apogee/clock.js';
 
 // Literal drivers, mirroring the rules test conventions: wait runs n
 // unpressed steps; a release spends one separate step at f=0 and then the
@@ -47,6 +48,39 @@ const recordingCtx = () => {
       return { width: 0 };
     },
   };
+};
+
+// Frame stubs for the clock gate: the real rAF pair is captured at load, the
+// gate installs a queue of fake frames, and afterEach restores the originals
+// so no later test ever observes a stub.
+const realRequestAnimationFrame = globalThis.requestAnimationFrame;
+const realCancelAnimationFrame = globalThis.cancelAnimationFrame;
+let fakeFrames = [];
+let nextFrameHandle = 0;
+
+const installFrameStubs = () => {
+  fakeFrames = [];
+  nextFrameHandle = 0;
+  globalThis.requestAnimationFrame = (callback) => {
+    nextFrameHandle += 1;
+    fakeFrames.push({ handle: nextFrameHandle, callback });
+    return nextFrameHandle;
+  };
+  globalThis.cancelAnimationFrame = (handle) => {
+    const index = fakeFrames.findIndex((frame) => frame.handle === handle);
+    if (index >= 0) {
+      fakeFrames.splice(index, 1);
+    }
+  };
+};
+
+// Run every frame queued so far at the given timestamp; frames scheduled
+// during the callback stay queued for the next delivery.
+const deliverFrame = (timestamp) => {
+  const due = fakeFrames.splice(0);
+  for (const frame of due) {
+    frame.callback(timestamp);
+  }
 };
 
 describe('apogee ui', () => {
@@ -161,5 +195,98 @@ describe('apogee ui', () => {
     expect(() => draw(resultsCtx, box, results)).not.toThrow();
     expect(shift.f).toBe(0);
     expect(shift.score).toBe(2750);
+  });
+
+  afterEach(() => {
+    globalThis.requestAnimationFrame = realRequestAnimationFrame;
+    globalThis.cancelAnimationFrame = realCancelAnimationFrame;
+    fakeFrames = [];
+  });
+
+  it('spends one launch edge across six ticks and discards suspended time', () => {
+    installFrameStubs();
+
+    const steps = [];
+    let draws = 0;
+    const clock = createClock(
+      (previous, current) => steps.push({ previous, current }),
+      () => {
+        draws += 1;
+      },
+    );
+
+    // --- Start idle with no frame. ---
+    expect(fakeFrames.length).toBe(0);
+    expect(clock.read().phase).toBe('idle');
+
+    // --- Queue twice before frame 0: one coalesced edge, one wake frame. ---
+    clock.queue();
+    clock.queue();
+    expect(clock.read().pending).toBe(true);
+    expect(fakeFrames.length).toBe(1);
+
+    // Frame 0 is the wake frame: it spends start alone and sets the epoch.
+    deliverFrame(0);
+    let state = clock.read();
+    expect(state.phase).toBe('orbit');
+    expect(state.age).toBe(0);
+    expect(state.pending).toBe(false);
+    expect(steps.length).toBe(1);
+    expect(draws).toBe(1);
+
+    // --- Frame 50 folds three unpressed orbit ticks. ---
+    deliverFrame(50);
+    state = clock.read();
+    expect(state.phase).toBe('orbit');
+    expect(state.age).toBe(3);
+    expect(steps.length).toBe(4);
+    expect(draws).toBe(2);
+
+    // --- Queue twice again: orbit accepts one coalesced edge. ---
+    clock.queue();
+    clock.queue();
+    expect(clock.read().pending).toBe(true);
+
+    // Frame 1050: the 1000 ms gap clamps to 100 ms, so exactly six ticks run
+    // and the single edge launches on the first of them. Age 3 on the 360-tick
+    // West leg freezes k = 3 - 90 = -87; five more ticks reach f = 5.
+    deliverFrame(1050);
+    state = clock.read();
+    expect(state.phase).toBe('flight');
+    expect(state.k).toBe(-87);
+    expect(state.f).toBe(5);
+    expect(state.age).toBe(3);
+    expect(state.pending).toBe(false);
+    expect(steps.length).toBe(10);
+    expect(draws).toBe(3);
+
+    // --- Pause, queue, resume: the suspended 7950 ms is discarded. ---
+    clock.pause();
+    clock.queue();
+    // No queued press survives: flight and pause accept no edge.
+    expect(clock.read().pending).toBe(false);
+    clock.resume();
+
+    // Frame 9000 is the baseline frame: zero elapsed time, no ticks at all.
+    deliverFrame(9000);
+    state = clock.read();
+    expect(state.f).toBe(5);
+    expect(steps.length).toBe(10);
+    expect(draws).toBe(4);
+
+    // --- Frame 9050 folds three more flight ticks. ---
+    deliverFrame(9050);
+    state = clock.read();
+    expect(state.f).toBe(8);
+    expect(state.phase).toBe('flight');
+    expect(state.pending).toBe(false);
+    expect(steps.length).toBe(13);
+    expect(draws).toBe(5);
+
+    // One frame was still outstanding; double disposal cancels it inertly.
+    expect(fakeFrames.length).toBe(1);
+    clock.dispose();
+    clock.dispose();
+    expect(fakeFrames.length).toBe(0);
   });
 });
