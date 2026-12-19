@@ -24,4 +24,5 @@ export const GAME_INFO = {
   fold: { title: 'Fold Ferry', tag: 'puzzle', blurb: 'I fold a paper sea to stamp every ticket and ferry the mail home.' },
   apogee: { title: 'Apogee', tag: 'reflex', blurb: 'Time your release to scoop up orbital mail and stick the landing.' },
   switchyard: { title: 'Switchyard', tag: 'strategy', blurb: 'Flip the points, dispatch tiny night trains and keep one block clear until dawn.' },
+  undertow: { title: 'Undertow', tag: 'survival', blurb: 'I dive for living lights and gamble my last breath on one more catch.' },
 };

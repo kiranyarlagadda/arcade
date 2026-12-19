@@ -237,14 +237,16 @@ export function create({ container, params, element }) {
     session.restart();
   };
 
-  speaker.addEventListener('click', () => {
+  const onSpeaker = () => {
     if (disposed) return;
     toggleSound();
-  });
-  replay.addEventListener('click', () => {
+  };
+  const onReplay = () => {
     if (disposed) return;
     restart();
-  });
+  };
+  speaker.addEventListener('click', onSpeaker);
+  replay.addEventListener('click', onReplay);
 
   /**
    * P or Pause toggles the manual freeze, M or the speaker toggles the
@@ -292,6 +294,8 @@ export function create({ container, params, element }) {
     if (disposed) return;
     disposed = true;
     element.removeEventListener('keydown', onKey);
+    speaker.removeEventListener('click', onSpeaker);
+    replay.removeEventListener('click', onReplay);
     if (observer) observer.disconnect();
     session.dispose();
     input.dispose();

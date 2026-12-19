@@ -717,3 +717,173 @@ it('UNDERTOW-11 emits one loss after a stationary receipt and blocked storage', 
     element.remove();
   }
 });
+
+it('UNDERTOW-12 releases all resources across 50 registered wet mounts', async () => {
+  // The registry is imported before any instrumentation goes in, so the
+  // element registration and the roster itself stay outside the audit.
+  const registry = await import('../src/arcade-game.js');
+  expect(registry.GAME_NAMES.filter((name) => name === 'undertow').length).toBe(1);
+  expect(typeof registry.GAMES.undertow).toBe('function');
+
+  // Earlier gates restore their spies and stubs in finally blocks; any
+  // stray mock state is cleared so the real module imports and the shared
+  // audio engine are what mount here.
+  vi.restoreAllMocks();
+
+  // The dispose audit's counters: every listener registration, timer,
+  // animation frame and observer is counted, capture listeners included,
+  // and a leak shows up as a nonzero balance at the end.
+  const counts = {
+    listeners: 0,
+    timeouts: 0,
+    raf: 0,
+    resizeObservers: 0,
+    intersectionObservers: 0,
+  };
+
+  const originalAddEventListener = EventTarget.prototype.addEventListener;
+  const originalRemoveEventListener = EventTarget.prototype.removeEventListener;
+  EventTarget.prototype.addEventListener = function (...args) {
+    counts.listeners++;
+    return originalAddEventListener.apply(this, args);
+  };
+  EventTarget.prototype.removeEventListener = function (...args) {
+    counts.listeners--;
+    return originalRemoveEventListener.apply(this, args);
+  };
+
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = function (...args) {
+    counts.timeouts++;
+    return originalSetTimeout.apply(this, args);
+  };
+  globalThis.clearTimeout = function (...args) {
+    counts.timeouts--;
+    return originalClearTimeout.apply(this, args);
+  };
+
+  const originalRAF = globalThis.requestAnimationFrame;
+  const originalCAF = globalThis.cancelAnimationFrame;
+  let nextId = 1;
+  const pending = new Map();
+  globalThis.requestAnimationFrame = function (cb) {
+    const id = nextId++;
+    counts.raf++;
+    const timer = originalSetTimeout(() => {
+      if (!pending.has(id)) return;
+      pending.delete(id);
+      counts.raf--;
+      cb(originalNow());
+    }, 0);
+    pending.set(id, timer);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = function (id) {
+    if (!pending.has(id)) return;
+    originalClearTimeout(pending.get(id));
+    pending.delete(id);
+    counts.raf--;
+  };
+  function originalNow() {
+    return typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
+
+  const OriginalResizeObserver = globalThis.ResizeObserver;
+  const OriginalIntersectionObserver = globalThis.IntersectionObserver;
+  globalThis.ResizeObserver = class {
+    observe() {
+      counts.resizeObservers++;
+    }
+    unobserve() {}
+    disconnect() {
+      counts.resizeObservers--;
+    }
+  };
+  globalThis.IntersectionObserver = class {
+    observe() {
+      counts.intersectionObservers++;
+    }
+    unobserve() {}
+    disconnect() {
+      counts.intersectionObservers--;
+    }
+  };
+
+  // One uncaptured macrotask turn per flush: it lets the mutation
+  // observer deliver an attribute change without a counted timer, and
+  // lets the frame shim's uncaptured delivery run between turns.
+  const flush = () => new Promise((resolve) => { originalSetTimeout(resolve, 0); });
+
+  // happy-dom ships no canvas backend: a null 2d context keeps the
+  // view's paint deterministic while this audit drives the real mounts.
+  const contextSpy = vi
+    .spyOn(HTMLCanvasElement.prototype, 'getContext')
+    .mockReturnValue(null);
+
+  let readyEvents = 0;
+  let resultEvents = 0;
+  const onResult = () => {
+    resultEvents += 1;
+  };
+  document.addEventListener('game-result', onResult);
+
+  try {
+    for (let i = 0; i < 50; i += 1) {
+      const el = document.createElement('arcade-game');
+      el.setAttribute('name', 'undertow');
+      const ready = new Promise((resolve) => {
+        el.addEventListener(
+          'game-ready',
+          () => {
+            readyEvents += 1;
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      document.body.appendChild(el);
+      await ready;
+
+      // The sound flag rides the live parameter path twice, each set
+      // delivered through its own separate mutation flush.
+      el.setAttribute('sound', 'true');
+      await flush();
+      el.setAttribute('sound', 'false');
+      await flush();
+
+      // Focus the host, start the dive with Down, and lift the element
+      // out of the page while the expedition is still wet.
+      el.focus();
+      const states = [];
+      const onState = (event) => states.push(event.detail.state);
+      el.addEventListener('game-state', onState);
+      el.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'ArrowDown', bubbles: true, cancelable: true }),
+      );
+      el.removeEventListener('game-state', onState);
+      expect(states).toEqual(['running']);
+      el.remove();
+    }
+  } finally {
+    contextSpy.mockRestore();
+    document.removeEventListener('game-result', onResult);
+    EventTarget.prototype.addEventListener = originalAddEventListener;
+    EventTarget.prototype.removeEventListener = originalRemoveEventListener;
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+    globalThis.requestAnimationFrame = originalRAF;
+    globalThis.cancelAnimationFrame = originalCAF;
+    globalThis.ResizeObserver = OriginalResizeObserver;
+    globalThis.IntersectionObserver = OriginalIntersectionObserver;
+  }
+
+  expect(readyEvents).toBe(50);
+  expect(resultEvents).toBe(0);
+  expect(counts.listeners).toBe(0);
+  expect(counts.timeouts).toBe(0);
+  expect(counts.raf).toBe(0);
+  expect(counts.resizeObservers).toBe(0);
+  expect(counts.intersectionObservers).toBe(0);
+  expect(document.querySelectorAll('canvas').length).toBe(0);
+});

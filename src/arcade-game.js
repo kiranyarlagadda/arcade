@@ -78,6 +78,7 @@ export const GAMES = {
   fold: () => import('./games/fold.js'),
   apogee: () => import('./games/apogee.js'),
   switchyard: () => import('./games/switchyard.js'),
+  undertow: () => import('./games/undertow.js'),
 };
 
 export const GAME_NAMES = Object.keys(GAMES);
