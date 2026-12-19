@@ -230,6 +230,65 @@ describe('volley input adapter', () => {
     expect(actions).toEqual(['serve', 'pause']);
   });
 
+  it('cancels local arrow repeats without restarting cleared movement and leaves solo arrows alone', () => {
+    const element = mount();
+    let mode = 'local';
+    const input = bindInput(element, COURT, { mode: () => mode });
+    bindings.push(input);
+    element.focus();
+
+    for (const [arrow, axis] of [['ArrowDown', 1], ['ArrowUp', -1]]) {
+      for (const repeat of [false, true, true]) {
+        const down = key('keydown', arrow, repeat);
+        element.dispatchEvent(down);
+        expect(down.defaultPrevented).toBe(true);
+        expect(input.sample()[1].axis).toBe(axis);
+      }
+      input.clear();
+      const late = key('keydown', arrow, true);
+      element.dispatchEvent(late);
+      expect(late.defaultPrevented).toBe(true);
+      expect(input.sample()[1].axis).toBe(0);
+      element.dispatchEvent(key('keyup', arrow));
+    }
+
+    mode = 'solo';
+    for (const arrow of ['ArrowUp', 'ArrowDown']) {
+      for (const repeat of [false, true]) {
+        const down = key('keydown', arrow, repeat);
+        element.dispatchEvent(down);
+        expect(down.defaultPrevented).toBe(false);
+      }
+    }
+  });
+
+  it('leaves Ctrl, Meta and Alt chords to the browser but still releases held keys', () => {
+    const element = mount();
+    const action = vi.fn();
+    const input = bindInput(element, COURT, { mode: () => 'local', action });
+    bindings.push(input);
+    element.focus();
+
+    for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) {
+      const chord = (type, key) => new KeyboardEvent(type, {
+        key, bubbles: true, cancelable: true, [modifier]: true,
+      });
+      for (const name of ['p', ' ', 'w', 'ArrowDown', 'e', 'l']) {
+        const down = chord('keydown', name);
+        element.dispatchEvent(down);
+        expect(down.defaultPrevented).toBe(false);
+        expect(pair(input.sample())).toEqual([[0, null, []], [0, null, []]]);
+      }
+      element.dispatchEvent(key('keydown', 'ArrowDown'));
+      expect(input.sample()[1].axis).toBe(1);
+      document.body.dispatchEvent(chord('keyup', 'ArrowDown'));
+      expect(input.sample()[1].axis).toBe(0);
+    }
+    expect(action).not.toHaveBeenCalled();
+    element.dispatchEvent(key('keydown', 'p'));
+    expect(action.mock.calls).toEqual([['pause']]);
+  });
+
   it('clears released keys even when focus moved away', () => {
     const element = mount();
     element.setPointerCapture = () => {};

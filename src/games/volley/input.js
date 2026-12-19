@@ -96,7 +96,7 @@ export function bindInput(element, court, options) {
   }
 
   function onKeyDown(event) {
-    if (disposed || isNativeControl(event.target)) {
+    if (disposed || event.ctrlKey || event.metaKey || event.altKey || isNativeControl(event.target)) {
       return;
     }
     const key = event.key.toLowerCase();
@@ -115,20 +115,12 @@ export function bindInput(element, court, options) {
       }
       return;
     }
+    if (LEFT_KEYS.has(key) || (!solo && RIGHT_KEYS.has(key))) {
+      event.preventDefault();
+      if (!event.repeat) held.add(key);
+      return;
+    }
     if (event.repeat) {
-      return;
-    }
-    if (LEFT_KEYS.has(key)) {
-      event.preventDefault();
-      held.add(key);
-      return;
-    }
-    if (RIGHT_KEYS.has(key)) {
-      if (solo) {
-        return;
-      }
-      event.preventDefault();
-      held.add(key);
       return;
     }
     const tap = TAP_KEYS.get(key);
