@@ -2,6 +2,9 @@ import { expect, it, vi } from 'vitest';
 import { bindInput } from '../src/games/undertow/input.js';
 import { layout, mountView, viewModel } from '../src/games/undertow/render.js';
 import { createSession } from '../src/games/undertow/session.js';
+import { score } from '../src/audio/cues.js';
+import * as soundEngine from '../src/audio/sound.js';
+import { bindAudio, cueNames } from '../src/games/undertow/audio.js';
 
 it('UNDERTOW-07 transfers the launch hold and restores older directions', () => {
   // A focusable test host and an empty pad: the binder installs the four
@@ -400,5 +403,110 @@ it('UNDERTOW-08 preserves partial beats through overlapping pauses', () => {
     globalThis.performance.now = realNow;
     globalThis.requestAnimationFrame = realRaf;
     globalThis.cancelAnimationFrame = realCancel;
+  }
+});
+
+it('UNDERTOW-10 orders shared pulse catch and terminal cues once', () => {
+  // A detached stand-in for the arcade element: the mount is spied, so no
+  // real engine, audio context or unlock listener ever attaches here.
+  const element = document.createElement('div');
+  document.body.append(element);
+
+  // A fake handle stands in for the shared engine: it records every play
+  // call and every forwarded control, and mountSound is spied so this one
+  // handle is what the bound instance receives.
+  const handle = {
+    play: vi.fn(),
+    setEnabled: vi.fn(),
+    unlock: vi.fn(),
+    stop: vi.fn(),
+    dispose: vi.fn(),
+  };
+  const mountSpy = vi.spyOn(soundEngine, 'mountSound').mockReturnValue(handle);
+
+  // Frozen Glass records stating every identifier the scenarios name: the
+  // deck record and its launch, the six strokes of D⁶ with the drifted
+  // columns, the pulse ticks and the third catch's surcharge baked in, the
+  // tick-5 fork that drowns, that same fork with one extra air mark that
+  // survives its surcharge, and the DU that settles the first receipt.
+  const deck = Object.freeze({ phase: 'deck', dive: 1, x: 4, y: 0, tick: 0, air: 32, taken: 0, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const launched = Object.freeze({ phase: 'wet', dive: 1, x: 4, y: 0, tick: 0, air: 32, taken: 0, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const down1 = Object.freeze({ phase: 'wet', dive: 1, x: 4, y: 1, tick: 1, air: 31, taken: 0, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const down2 = Object.freeze({ phase: 'wet', dive: 1, x: 4, y: 2, tick: 2, air: 30, taken: 1, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const down3 = Object.freeze({ phase: 'wet', dive: 1, x: 5, y: 3, tick: 3, air: 29, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const down4 = Object.freeze({ phase: 'wet', dive: 1, x: 5, y: 4, tick: 4, air: 28, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const down5 = Object.freeze({ phase: 'wet', dive: 1, x: 5, y: 5, tick: 5, air: 27, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const down6 = Object.freeze({ phase: 'wet', dive: 1, x: 4, y: 6, tick: 6, air: 23, taken: 7, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const fork = Object.freeze({ phase: 'wet', dive: 1, x: 5, y: 5, tick: 5, air: 4, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const drowned = Object.freeze({ phase: 'lost', dive: 1, x: 4, y: 6, tick: 6, air: 0, taken: 7, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const forkFive = Object.freeze({ phase: 'wet', dive: 1, x: 5, y: 5, tick: 5, air: 5, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const survived = Object.freeze({ phase: 'wet', dive: 1, x: 4, y: 6, tick: 6, air: 1, taken: 7, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const receipt = Object.freeze({ phase: 'receipt', dive: 1, x: 4, y: 0, tick: 2, air: 30, taken: 0, bank: 0, landed: 0, returns: 1, lastAward: 0 });
+
+  try {
+    // The adapter mounts the shared engine once for the instance and
+    // starts disabled because the params carry sound false.
+    const audio = bindAudio(element, { sound: false });
+    expect(mountSpy).toHaveBeenCalledTimes(1);
+    expect(mountSpy.mock.calls[0]).toEqual([element, 'undertow', false]);
+
+    // The sound toggle enables the engine, then the gesture unlocks it.
+    audio.setEnabled(true);
+    expect(handle.setEnabled).toHaveBeenCalledWith(true);
+    audio.unlock();
+    expect(handle.unlock).toHaveBeenCalledTimes(1);
+
+    // The launch earns nothing.
+    expect(cueNames(deck, launched)).toEqual([]);
+
+    // Driving Glass D⁶ through the adapter orders the cues exactly once:
+    // pearl, pulse, fan, pulse, eel.
+    const drive = [launched, down1, down2, down3, down4, down5, down6];
+    for (let i = 0; i < drive.length - 1; i += 1) audio.transition(drive[i], drive[i + 1]);
+    expect(handle.play.mock.calls.map(([name]) => name)).toEqual(['pearl', 'pulse', 'fan', 'pulse', 'eel']);
+
+    // The pulse leads the species cue on the drifted tick.
+    expect(cueNames(down2, down3)).toEqual(['pulse', 'fan']);
+
+    // The fork drowns after the surcharge: pulse, eel, loss.
+    handle.play.mockClear();
+    audio.transition(fork, drowned);
+    expect(handle.play.mock.calls.map(([name]) => name)).toEqual(['pulse', 'eel', 'loss']);
+
+    // Loss stays reserved for drowning: the same fork with air five
+    // survives its surcharge and earns no loss.
+    expect(cueNames(forkFive, survived)).toEqual(['pulse', 'eel']);
+
+    // A separate DU banks exactly once: the five receipt redraws are inert.
+    handle.play.mockClear();
+    audio.transition(launched, down1);
+    audio.transition(down1, receipt);
+    for (let i = 0; i < 5; i += 1) audio.transition(receipt, receipt);
+    expect(handle.play.mock.calls.map(([name]) => name)).toEqual(['bank']);
+
+    // The shared score already carries the bank triad: pitches 330, 415
+    // and 494 at 0, 100 and 200 milliseconds.
+    const bank = score('undertow', 'bank');
+    expect(bank.map((note) => note.hz)).toEqual([330, 415, 494]);
+    expect(bank.map((note) => note.delay)).toEqual([0, 100, 200]);
+
+    // Disabled audio may still receive play calls; the shared engine
+    // keeps them silent.
+    handle.play.mockClear();
+    audio.setEnabled(false);
+    expect(handle.setEnabled).toHaveBeenLastCalledWith(false);
+    audio.transition(fork, drowned);
+    expect(handle.play.mock.calls.map(([name]) => name)).toEqual(['pulse', 'eel', 'loss']);
+
+    // Stop, then dispose twice through the guarded wrapper: exactly one
+    // underlying dispose.
+    audio.stop();
+    expect(handle.stop).toHaveBeenCalledTimes(1);
+    audio.dispose();
+    audio.dispose();
+    expect(handle.dispose).toHaveBeenCalledTimes(1);
+  } finally {
+    mountSpy.mockRestore();
+    element.remove();
   }
 });
