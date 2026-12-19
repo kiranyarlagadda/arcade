@@ -41,7 +41,7 @@ const ROUND_SPAN = 22;
  *   pump: (t: number, ctx: {row: string, run: boolean, final?: boolean, calibrating?: boolean}) => void,
  *   hit: (key: string) => void,
  *   reset: (review?: boolean) => void,
- *   enable: (on: boolean) => void,
+ *   enable: (on: boolean, options?: { gesture?: boolean }) => void,
  *   dispose: () => void
  * }} the scheduler controls
  */
@@ -111,11 +111,12 @@ export function createAudio(element, params) {
      * the shared engine, and a user enable explicitly unlocks it.
      *
      * @param {boolean} on whether sound is on
+     * @param {{ gesture?: boolean }} [options] Only the local Sound action can unlock immediately.
      */
-    enable(on) {
+    enable(on, { gesture = false } = {}) {
       muted = !on;
       sound.setEnabled(on);
-      if (on) sound.unlock();
+      if (on && gesture) sound.unlock();
     },
 
     /** Disposes the mounted handle once; a second call is inert. */

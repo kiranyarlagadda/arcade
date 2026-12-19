@@ -328,6 +328,65 @@ describe('echo ui', () => {
     }
   });
 
+  it('routes timed keyboard taps to the host after Calibrate and Retry', async () => {
+    const { create } = await import('../src/games/echo/index.js');
+    root = document.createElement('div');
+    root.tabIndex = 0;
+    document.body.append(root);
+    let now = 1000;
+    let frame;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    vi.stubGlobal('requestAnimationFrame', cb => { frame = cb; return 1; });
+    vi.stubGlobal('cancelAnimationFrame', () => { frame = null; });
+    const game = create({ container: root, element: root, params: { sound: false } });
+    try {
+      for (const action of ['calibrate', 'retry']) {
+        const button = root.querySelector('[data-action=' + action + ']');
+        button.focus();
+        button.click();
+        expect(document.activeElement).toBe(root);
+        for (let elapsed = 100; elapsed <= 6000; elapsed += 100) {
+          now += 100;
+          const next = frame;
+          frame = null;
+          next(now);
+          if (elapsed >= 1200 && elapsed < 6000 && elapsed % 600 === 0) {
+            document.activeElement.dispatchEvent(synthetic('keydown', now, { code: 'KeyA' }));
+          }
+        }
+        expect(root.querySelector('.echo-decision').textContent).toBe('Correction +0 ms');
+        expect(root.querySelector('[data-action=use]').disabled).toBe(false);
+      }
+    } finally {
+      game.dispose();
+    }
+  });
+
+  it('waits for an in-game gesture after external sound enable', async () => {
+    const { create } = await import('../src/games/echo/index.js');
+    root = document.createElement('div');
+    document.body.append(root);
+    // Count unlock attempts even when the browser denies the context.
+    const context = vi.fn(function () { throw new Error('Audio denied'); });
+    vi.stubGlobal('AudioContext', context);
+    const game = create({ container: root, element: root, params: { sound: false } });
+    try {
+      const sound = root.querySelector('[data-action=sound]');
+      game.setParams({ sound: true });
+      expect(sound.getAttribute('aria-pressed')).toBe('true');
+      expect(context).not.toHaveBeenCalled();
+      root.dispatchEvent(synthetic('keydown', 1, { code: 'KeyA' }));
+      expect(context).toHaveBeenCalledTimes(1);
+      game.setParams({ sound: false });
+      sound.click();
+      expect(context).toHaveBeenCalledTimes(2);
+      game.setParams({ sound: true });
+      expect(context).toHaveBeenCalledTimes(2);
+    } finally {
+      game.dispose();
+    }
+  });
+
   it('ECHO-10 applies calibration to answers without moving the call', async () => {
     // Stated preconditions: a focusable div, sound false and no
     // AudioContext (happy-dom provides none, and the mount is never

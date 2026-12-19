@@ -312,6 +312,12 @@ export function create({ container, params, element }) {
     state = begin(tempoName(), offset, clock);
     // A fresh run may finish and report exactly once more.
     finished = false;
+    startClock(gen);
+  }
+
+  // Play, Calibrate and Retry hide the activating button. Restore scoped
+  // keyboard input after rendering, before scheduling the first frame.
+  function startClock(gen) {
     lastFrame = clock;
     audio.reset();
     pump();
@@ -340,11 +346,7 @@ export function create({ container, params, element }) {
       stats: totals([]),
       times: [],
     };
-    lastFrame = clock;
-    audio.reset();
-    pump();
-    render();
-    if (generation === gen) schedule();
+    startClock(gen);
   }
 
   /**
@@ -396,7 +398,7 @@ export function create({ container, params, element }) {
     if (action === 'sound') {
       soundOn = !soundOn;
       current.sound = soundOn;
-      audio.enable(soundOn);
+      audio.enable(soundOn, { gesture: true });
       render();
       return;
     }
