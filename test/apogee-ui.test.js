@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { initial, step } from '../src/games/apogee/rules.js';
 import { draw, layout, scene } from '../src/games/apogee/render.js';
 import { createClock } from '../src/games/apogee/clock.js';
+import { create, meta } from '../src/games/apogee/index.js';
+import * as apogeeRender from '../src/games/apogee/render.js';
 
 // Literal drivers, mirroring the rules test conventions: wait runs n
 // unpressed steps; a release spends one separate step at f=0 and then the
@@ -288,5 +290,198 @@ describe('apogee ui', () => {
     clock.dispose();
     clock.dispose();
     expect(fakeFrames.length).toBe(0);
+  });
+});
+
+describe('apogee ui shell', () => {
+  // APOGEE-09 fixtures: a fake ResizeObserver and the manual frame queue,
+  // so each trial mounts a host directly and drives every frame and
+  // timestamp itself.
+  const observers = [];
+  const realResizeObserver = globalThis.ResizeObserver;
+
+  class FakeResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnectCount = 0;
+      // Register the instance so each trial can inspect the observer
+      // the shell created for its container.
+      observers.push(this);
+    }
+    observe(target) {
+      this.targets.push(target);
+    }
+    unobserve() {}
+    disconnect() {
+      this.disconnectCount += 1;
+      this.targets = [];
+    }
+  }
+
+  const keyEvent = (init) =>
+    new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+  const PointerEventCtor = globalThis.PointerEvent ?? MouseEvent;
+  const pointerEvent = (init) =>
+    new PointerEventCtor('pointerdown', { bubbles: true, cancelable: true, ...init });
+
+  let sceneSpy = null;
+
+  afterEach(() => {
+    if (sceneSpy) {
+      sceneSpy.mockRestore();
+    }
+    sceneSpy = null;
+    globalThis.requestAnimationFrame = realRequestAnimationFrame;
+    globalThis.cancelAnimationFrame = realCancelAnimationFrame;
+    globalThis.ResizeObserver = realResizeObserver;
+    fakeFrames = [];
+  });
+
+  // One complete first-mail trial on a freshly mounted focusable host. The
+  // mode picks the input surface: focused Space for keyboard, a primary
+  // pointer tap for touch. Returns the settled frame and the receipt line.
+  const runFirstMail = (mode) => {
+    const host = document.createElement('div');
+    host.tabIndex = 0;
+    document.body.append(host);
+
+    const game = create({ container: host, params: { sound: false }, element: host });
+    const canvas = host.querySelector('canvas');
+    const receipt = host.querySelector('.apogee-receipt');
+    expect(canvas).not.toBeNull();
+    expect(receipt).not.toBeNull();
+
+    // The shell observes its container; a delivered box sizes the canvas.
+    const observer = observers.at(-1);
+    expect(observer.targets).toEqual([host]);
+    expect(fakeFrames.length).toBe(0);
+    observer.callback([{ contentRect: { width: 720, height: 480 } }]);
+    expect(canvas.width).toBe(720);
+    expect(canvas.height).toBe(480);
+
+    // --- The five invalid inputs each schedule zero frames. ---
+    host.dispatchEvent(keyEvent({ key: ' ' }));
+    expect(fakeFrames.length).toBe(0);
+    host.focus();
+    expect(document.activeElement).toBe(host);
+    host.dispatchEvent(keyEvent({ key: ' ', repeat: true }));
+    expect(fakeFrames.length).toBe(0);
+    host.dispatchEvent(keyEvent({ key: ' ', shiftKey: true }));
+    expect(fakeFrames.length).toBe(0);
+    canvas.dispatchEvent(pointerEvent({ pointerType: 'touch', button: 2, isPrimary: false }));
+    expect(fakeFrames.length).toBe(0);
+    // A secondary pointer carrying button 0 is not the primary tap either.
+    canvas.dispatchEvent(pointerEvent({ pointerType: 'touch', button: 0, isPrimary: false }));
+    expect(fakeFrames.length).toBe(0);
+
+    // --- Start via the respective valid input at frame 0. ---
+    let startEvent;
+    if (mode === 'keyboard') {
+      startEvent = keyEvent({ key: ' ' });
+      host.dispatchEvent(startEvent);
+    } else {
+      startEvent = pointerEvent({ pointerType: 'touch', button: 0, isPrimary: true });
+      canvas.dispatchEvent(startEvent);
+    }
+    expect(startEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(host);
+    expect(fakeFrames.length).toBe(1);
+    deliverFrame(0);
+    const last = () => sceneSpy.mock.calls.at(-1)[0];
+    expect(last().phase).toBe('orbit');
+    expect(last().age).toBe(0);
+
+    // --- Fifteen frames 100 ms apart: the arm winds to the tangent. ---
+    for (let t = 100; t <= 1500; t += 100) {
+      deliverFrame(t);
+    }
+    expect(last().phase).toBe('orbit');
+    expect(last().age).toBe(90);
+
+    // --- Release once; the frame at 1517 launches at f = 0. ---
+    if (mode === 'keyboard') {
+      host.dispatchEvent(keyEvent({ key: ' ' }));
+    } else {
+      canvas.dispatchEvent(pointerEvent({ pointerType: 'touch', button: 0, isPrimary: true }));
+    }
+    deliverFrame(1517);
+    expect(last().phase).toBe('flight');
+    expect(last().f).toBe(0);
+    expect(last().k).toBe(0);
+
+    // --- A stray pointer and a click mid-flight change nothing. ---
+    canvas.dispatchEvent(pointerEvent({ pointerType: 'touch', button: 0, isPrimary: true }));
+    canvas.dispatchEvent(new Event('click', { bubbles: true }));
+    expect(fakeFrames.length).toBe(1);
+
+    // --- Ten more 100 ms frames settle the first mail. ---
+    for (let t = 1617; t <= 2517; t += 100) {
+      deliverFrame(t);
+    }
+    const settled = last();
+    expect(settled.phase).toBe('orbit');
+    expect(settled.leg).toBe(1);
+    expect(settled.age).toBe(0);
+    expect(settled.f).toBe(0);
+    expect(settled.score).toBe(150);
+    expect(settled.chain).toBe(1);
+    expect(settled.longest).toBe(1);
+    expect(settled.misses).toBe(0);
+    expect(settled.seals).toBe(3);
+    expect(settled.receipt).toBe('PAID 150');
+    expect(receipt.textContent).toBe('PAID 150');
+
+    const result = {
+      frame: {
+        phase: settled.phase,
+        leg: settled.leg,
+        age: settled.age,
+        f: settled.f,
+        score: settled.score,
+        chain: settled.chain,
+        longest: settled.longest,
+        misses: settled.misses,
+        seals: settled.seals,
+        receipt: settled.receipt,
+      },
+      receiptText: receipt.textContent,
+    };
+
+    // --- Disposal is idempotent and leaves nothing owned behind. ---
+    game.dispose();
+    game.dispose();
+    expect(observer.disconnectCount).toBe(1);
+    expect(fakeFrames.length).toBe(0);
+    expect(host.querySelector('canvas')).toBeNull();
+    expect(host.querySelector('.apogee-receipt')).toBeNull();
+    expect(host.querySelector('style')).toBeNull();
+    host.focus();
+    host.dispatchEvent(keyEvent({ key: ' ' }));
+    expect(fakeFrames.length).toBe(0);
+    host.remove();
+
+    return result;
+  };
+
+  it('delivers identical first mail by focused Space and primary touch', () => {
+    installFrameStubs();
+    globalThis.ResizeObserver = FakeResizeObserver;
+    observers.length = 0;
+    sceneSpy = vi.spyOn(apogeeRender, 'scene');
+
+    // The cartridge declares its selector copy and its one boolean param.
+    expect(meta.title).toBe('Apogee');
+    expect(meta.blurb).toBe('Time your release to scoop up orbital mail and stick the landing.');
+    expect(meta.tags).toEqual(['reflex', 'canvas']);
+    expect(meta.params.sound).toEqual({ type: 'boolean', label: 'Sound', default: false });
+
+    // The trials run serially so only one host ever owns focus.
+    const keyboardRun = runFirstMail('keyboard');
+    const touchRun = runFirstMail('touch');
+
+    expect(keyboardRun.receiptText).toBe('PAID 150');
+    expect(touchRun.receiptText).toBe('PAID 150');
+    expect(touchRun.frame).toEqual(keyboardRun.frame);
   });
 });

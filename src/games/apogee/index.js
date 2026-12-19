@@ -1,0 +1,223 @@
+/**
+ * Apogee shell: mounts the canvas and its polite receipt line inside the
+ * host, routes the single input edge from focused Space keydowns and
+ * primary pointer taps into the clock, and paints every frame the clock
+ * draws. The clock owns all simulation time; this module owns the DOM,
+ * the listeners and the frame lifecycle.
+ */
+
+import { createClock } from './clock.js';
+import { draw, layout, scene } from './render.js';
+
+/** Accessible instructions for the canvas, from the cabinet copy. */
+const INSTRUCTIONS =
+  'Apogee. Tap / Space to wind up. Tap again when the teeth meet. Twelve transfers, three spare seals.';
+
+/**
+ * Scoped presentation: a visible focus ring on the host, the canvas as a
+ * touch-manipulation block, and the receipt line as a screen-reader-only
+ * live region mirroring the canvas HUD.
+ */
+const STYLE = `
+.apogee-host:focus-visible {
+  outline: 3px solid #5eead4;
+  outline-offset: 2px;
+}
+.apogee-canvas {
+  display: block;
+  touch-action: manipulation;
+}
+.apogee-receipt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}`;
+
+export const meta = {
+  title: 'Apogee',
+  blurb: 'Time your release to scoop up orbital mail and stick the landing.',
+  tags: ['reflex', 'canvas'],
+  params: {
+    sound: { type: 'boolean', label: 'Sound', default: false },
+  },
+};
+
+/**
+ * Mount the game. container is the box observed for size; element is the
+ * focusable host the canvas, receipt line and listeners attach to. Both
+ * are the same <arcade-game> node in the real cabinet.
+ * @param {{container: HTMLElement, params: object, element: HTMLElement}} parts
+ * @returns {{
+ *   pause: () => void,
+ *   resume: () => void,
+ *   restart: () => void,
+ *   dispose: () => void,
+ * }}
+ */
+export function create({ container, params, element }) {
+  const host = element;
+  let disposed = false;
+  let layoutBox = null;
+  let ctx = null;
+
+  const style = document.createElement('style');
+  style.textContent = STYLE;
+
+  const canvas = document.createElement('canvas');
+  canvas.className = 'apogee-canvas';
+  canvas.setAttribute('aria-label', INSTRUCTIONS);
+
+  const receipt = document.createElement('p');
+  receipt.className = 'apogee-receipt';
+  receipt.setAttribute('aria-live', 'polite');
+
+  host.append(style, canvas, receipt);
+  host.classList.add('apogee-host');
+
+  try {
+    ctx = canvas.getContext('2d');
+  } catch {
+    ctx = null;
+  }
+
+  const prefersReducedMotion = () => {
+    if (typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    return Boolean(query && query.matches);
+  };
+
+  // A settlement writes its line to the live region; the same diff clears
+  // it when a retry rewinds to a fresh shift.
+  const onStep = (previous, current) => {
+    if (current.receipt !== previous.receipt) {
+      receipt.textContent = current.receipt;
+    }
+  };
+
+  const paint = () => {
+    if (disposed) {
+      return;
+    }
+    const snapshot = clock.read();
+    const frame = scene(snapshot, prefersReducedMotion(), Boolean(layoutBox && layoutBox.compact));
+    if (layoutBox) {
+      draw(ctx, layoutBox, frame);
+    }
+  };
+
+  const clock = createClock(onStep, paint);
+
+  const resize = (width, height) => {
+    if (disposed) {
+      return;
+    }
+    const box = layout(width, height, window.devicePixelRatio || 1);
+    // Zero (or non-positive) boxes are skipped.
+    if (!box) {
+      return;
+    }
+    layoutBox = box;
+    canvas.style.width = `${box.w}px`;
+    canvas.style.height = `${box.h}px`;
+    canvas.width = box.backing.width;
+    canvas.height = box.backing.height;
+    paint();
+  };
+
+  const observer = typeof ResizeObserver === 'function'
+    ? new ResizeObserver((entries) => {
+      if (disposed) {
+        return;
+      }
+      for (const entry of entries) {
+        resize(entry.contentRect.width, entry.contentRect.height);
+      }
+    })
+    : null;
+  if (observer) {
+    observer.observe(container);
+  }
+
+  const onKey = (event) => {
+    if (disposed) {
+      return;
+    }
+    if (event.key !== ' ' || event.repeat) {
+      return;
+    }
+    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) {
+      return;
+    }
+    if (event.target !== host || document.activeElement !== host) {
+      return;
+    }
+    event.preventDefault();
+    clock.queue();
+  };
+
+  const onPointer = (event) => {
+    if (disposed) {
+      return;
+    }
+    if (event.button !== 0 || !event.isPrimary) {
+      return;
+    }
+    event.preventDefault();
+    host.focus({ preventScroll: true });
+    clock.queue();
+  };
+
+  host.addEventListener('keydown', onKey);
+  canvas.addEventListener('pointerdown', onPointer);
+
+  const pause = () => {
+    if (disposed) {
+      return;
+    }
+    clock.pause();
+  };
+
+  const resume = () => {
+    if (disposed) {
+      return;
+    }
+    clock.resume();
+  };
+
+  const restart = () => {
+    if (disposed) {
+      return;
+    }
+    clock.restart();
+    receipt.textContent = '';
+    paint();
+  };
+
+  const dispose = () => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    host.removeEventListener('keydown', onKey);
+    canvas.removeEventListener('pointerdown', onPointer);
+    if (observer) {
+      observer.disconnect();
+    }
+    clock.dispose();
+    style.remove();
+    canvas.remove();
+    receipt.remove();
+    host.classList.remove('apogee-host');
+  };
+
+  // The idle frame is painted immediately, before any observed box arrives.
+  paint();
+
+  return { pause, resume, restart, dispose };
+}
