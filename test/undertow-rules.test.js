@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { CHARTS, cellIndex, chart, species } from '../src/games/undertow/charts.js';
+import { forecast, move } from '../src/games/undertow/motion.js';
 import { initial } from '../src/games/undertow/rules.js';
 
 it('UNDERTOW-01 preserves chart slots and fresh deck records', () => {
@@ -55,4 +56,38 @@ it('UNDERTOW-01 preserves chart slots and fresh deck records', () => {
   for (let dive = 1; dive <= 3; dive += 1) {
     expect(cellIndex(dive, 4, 0)).toBe(-1);
   }
+});
+
+it('UNDERTOW-02 swims before signed paired pulses and clamps twice', () => {
+  // Glass is dive 1: period 3, upper sign +1. From the pre-step tick the
+  // upper sign flips after every two completed pulses, and each of these
+  // ticks sits exactly one stroke from the next pulse.
+  expect([2, 5, 8, 11, 14].map(tick => forecast(1, tick).upper)).toEqual([1, 1, -1, -1, 1]);
+  expect([2, 5, 8, 11, 14].map(tick => forecast(1, tick).inTicks)).toEqual([1, 1, 1, 1, 1]);
+
+  // Tick 6 sits on a pulse; in field order {inTicks, upper, deep} it
+  // forecasts [3, -1, 1]: three strokes to pulse three, whose sign is -1.
+  const six = forecast(1, 6);
+  expect([six.inTicks, six.upper, six.deep]).toEqual([3, -1, 1]);
+
+  // Glass from 44 at tick 2, Down: the swim crosses into 45, then deep
+  // water at row 5 pushes against S one column into 35.
+  expect(move(1, 2, 4, 4, 'D')).toEqual({ swimX: 4, swimY: 5, x: 3, y: 5, pushed: true });
+
+  // Glass from 83 at tick 8, Right: the swim clamps at the wall first, then
+  // the drift of pulse three carries to 73. Combining the offsets before
+  // clamping would wrongly leave 83.
+  expect(move(1, 8, 8, 3, 'R')).toEqual({ swimX: 8, swimY: 3, x: 7, y: 3, pushed: true });
+
+  // Glass from 83 at tick 2, Right: the drift presses into the wall clamp,
+  // so the stroke ends at 83 with pushed still true.
+  expect(move(1, 2, 8, 3, 'R')).toEqual({ swimX: 8, swimY: 3, x: 8, y: 3, pushed: true });
+
+  // Glass from 51 at tick 2, Up: row 1 outside column 4 is ice, so the swim
+  // stays at 51 and slack row 1 never drifts - pushed stays false.
+  expect(move(1, 2, 5, 1, 'U')).toEqual({ swimX: 5, swimY: 1, x: 5, y: 1, pushed: false });
+
+  // Mirror is dive 2: period 2, upper sign -1. From 41 at tick 1, Down
+  // swims to row 2 and the upper stream follows S into 32.
+  expect(move(2, 1, 4, 1, 'D')).toEqual({ swimX: 4, swimY: 2, x: 3, y: 2, pushed: true });
 });
