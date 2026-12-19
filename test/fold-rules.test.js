@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { levels, level } from '../src/games/fold/levels.js';
+import { start, landing } from '../src/games/fold/rules.js';
 
 it('FOLD-01 compiles eight immutable charts in printed order', () => {
   // Eight charts in printed order with the authored pars and titles.
@@ -64,4 +65,50 @@ it('FOLD-01 compiles eight immutable charts in printed order', () => {
     }
   }
   expect(seenIds.size).toBe(8);
+});
+
+it('FOLD-02 mirrors across half cells and rejects only invalid landings', () => {
+  // Launch 4 — Narrows opens at F5; launch 3 — Return Mail opens at A1;
+  // launch 1 — First Press opens at A3.
+  const narrows = start(4);
+  const mail = start(3);
+  const press = start(1);
+
+  expect(narrows).toEqual({ id: 4, frames: [{ cell: [6, 5], punches: 0, via: null }] });
+  expect(mail).toEqual({ id: 3, frames: [{ cell: [1, 1], punches: 0, via: null }] });
+  expect(press).toEqual({ id: 1, frames: [{ cell: [1, 3], punches: 0, via: null }] });
+  for (const run of [narrows, mail, press]) {
+    expect(Object.isFrozen(run)).toBe(true);
+    expect(Object.isFrozen(run.frames)).toBe(true);
+    expect(Object.isFrozen(run.frames[0])).toBe(true);
+    expect(Object.isFrozen(run.frames[0].cell)).toBe(true);
+  }
+
+  // From launch 4, V2 reflects x through 2*2+1 = 5, so 5 - 6 = -1: edge.
+  expect(landing(level(4), narrows.frames[0].cell, 'V2')).toEqual({ ok: false, reason: 'edge' });
+
+  // From launch 4, H3 reflects y through 2*3+1 = 7, so 7 - 5 = 2: reef F2.
+  expect(landing(level(4), narrows.frames[0].cell, 'H3')).toEqual({ ok: false, reason: 'reef' });
+
+  // From launch 4, V4 reflects x through 2*4+1 = 9, so 9 - 6 = 3: C5.
+  const widened = landing(level(4), narrows.frames[0].cell, 'V4');
+  expect(widened).toEqual({ ok: true, cell: [3, 5] });
+  expect(Object.isFrozen(widened.cell)).toBe(true);
+
+  // Reflecting that landing back through V4 returns to the launch cell.
+  expect(landing(level(4), widened.cell, 'V4')).toEqual({ ok: true, cell: [6, 5] });
+
+  // From launch 3, V2 lands on reef D1 ...
+  expect(landing(level(3), mail.frames[0].cell, 'V2')).toEqual({ ok: false, reason: 'reef' });
+  // ... while V3 crosses D1 to F1, because only the landing is judged.
+  expect(landing(level(3), mail.frames[0].cell, 'V3')).toEqual({ ok: true, cell: [6, 1] });
+
+  // From launch 1, H3 is not a listed crease, so it is unknown even though
+  // the reflection would fit at A4.
+  expect(landing(level(1), press.frames[0].cell, 'H3')).toEqual({ ok: false, reason: 'unknown' });
+
+  // Geometry never writes history: all three launch frames stand unchanged.
+  expect(narrows.frames).toEqual([{ cell: [6, 5], punches: 0, via: null }]);
+  expect(mail.frames).toEqual([{ cell: [1, 1], punches: 0, via: null }]);
+  expect(press.frames).toEqual([{ cell: [1, 3], punches: 0, via: null }]);
 });
