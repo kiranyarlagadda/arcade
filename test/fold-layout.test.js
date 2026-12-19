@@ -92,3 +92,64 @@ it.skipIf(!playwright)('paints the chart and actions inside the host before scro
     await server.close();
   }
 }, 30000);
+
+it.skipIf(!playwright)('keeps fold, undo, restart and the crease select visible at 320 on every stage without scrolling the ticket panel', async () => {
+  const { chromium } = require(playwright);
+  const server = await createServer({ server: { host: '127.0.0.1', port: 0, open: false } });
+  let browser;
+  try {
+    await server.listen();
+    browser = await chromium.launch({ channel: 'chrome' });
+    const page = await browser.newPage({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true });
+    await page.goto(server.resolvedUrls.local[0]);
+    await page.locator('#tabs button', { hasText: 'fold' }).click();
+    await page.locator('.fold-root').waitFor();
+    const host = page.locator('arcade-game');
+    // The audited geometry: a 320 px wide host, 320 * 2 / 3 tall.
+    await host.evaluate((el) => {
+      el.style.cssText = 'position:fixed;inset:0;z-index:10;box-sizing:content-box;width:320px;height:' + (320 * 2 / 3) + 'px';
+    });
+    for (let stage = 1; stage <= 8; stage += 1) {
+      await host.evaluate((el, s) => {
+        el.setAttribute('stage', String(s));
+      }, stage);
+      const report = await host.evaluate(async (el, s) => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const panel = el.querySelector('.fold-panel');
+        const ticket = panel.getBoundingClientRect();
+        const inside = (sel) => {
+          const node = panel.querySelector(sel);
+          if (!node) return false;
+          const r = node.getBoundingClientRect();
+          return r.top >= ticket.top - 0.5 && r.bottom <= ticket.bottom + 0.5 &&
+            r.left >= ticket.left - 0.5 && r.right <= ticket.right + 0.5;
+        };
+        const controls = [...panel.querySelectorAll('button, select')].filter(x => x.getClientRects().length);
+        return {
+          stage: panel.querySelector('.fold-stage').textContent,
+          overflow: panel.scrollHeight > panel.clientHeight,
+          scrollTop: panel.scrollTop,
+          fold: inside('[data-action="fold"]'),
+          undo: inside('[data-action="undo"]'),
+          restart: inside('[data-action="restart"]'),
+          select: inside('.fold-select'),
+          targets: controls.length > 0 && controls.every(x => x.offsetWidth >= 44 && x.offsetHeight >= 44),
+        };
+      }, stage);
+      expect(report, `stage ${stage} at 320`).toEqual({
+        stage: `Stage ${stage}`,
+        overflow: false,
+        scrollTop: 0,
+        fold: true,
+        undo: true,
+        restart: true,
+        select: true,
+        targets: true,
+      });
+    }
+    await page.close();
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+}, 30000);

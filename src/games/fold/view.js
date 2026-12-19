@@ -310,10 +310,20 @@ const CSS = `
   .fold-root .fold-hud { font-size: 12px; line-height: 1.2; }
   .fold-root .fold-status { font-size: 12px; line-height: 1.15; }
   .fold-root .fold-actions { gap: 3px; }
+  .fold-root.fold-narrow .fold-panel { padding: 1px; gap: 1px; }
+  .fold-root.fold-narrow .fold-head { gap: 3px; }
+  .fold-root.fold-narrow .fold-title { font-size: 14px; }
+  .fold-root.fold-narrow .fold-status { line-height: 1.1; }
   .fold-root :focus-visible { outline-offset: -3px; }
 }
-.fold-root.fold-narrow [data-action="fold"] { flex: 1 1 100%; }
-.fold-root.fold-narrow [data-action="undo"], .fold-root.fold-narrow [data-action="restart"] { flex: 1 1 44px; }
+/* Narrow panels pair the crease select with Fold and Undo with Restart
+   so the action row never falls below the scroll fold. Chooser and
+   actions hand their children to the panel grid via display: contents;
+   the [hidden] rule still owns the chooser once the ticket is stamped. */
+.fold-root.fold-narrow .fold-panel { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.fold-root.fold-narrow .fold-head, .fold-root.fold-narrow .fold-summary, .fold-root.fold-narrow .fold-status { grid-column: 1 / -1; }
+.fold-root.fold-narrow .fold-chooser:not([hidden]), .fold-root.fold-narrow .fold-actions:not([hidden]) { display: contents; }
+.fold-root.fold-narrow .fold-tally { grid-column: 1 / -1; }
 .fold-root.fold-narrow .fold-glyph { display: inline; }
 .fold-root.fold-narrow .fold-label { display: none; }
 .fold-root [hidden] { display: none; }
