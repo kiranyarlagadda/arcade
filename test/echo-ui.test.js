@@ -130,6 +130,40 @@ describe('echo ui', () => {
     outer.remove();
   });
 
+  it.each(['pad', 'sound', 'outside'])('SW-014 preserves keyboard scope across review with focus on %s', (target) => {
+    root = document.createElement('div');
+    document.body.append(root);
+    const host = document.createElement('div');
+    host.tabIndex = 0;
+    const outside = document.createElement('button');
+    root.append(host, outside);
+    const view = createView(host, vi.fn());
+    const onPad = vi.fn();
+    const unbind = bindPads(host, onPad);
+    const render = (phase, round, elapsed) => view.render({
+      mode: 'grove', phase, round, elapsed, attempts: [], offset: 0,
+      stats: { score: 0, apples: 0, missed: 0 },
+    });
+    try {
+      render('answer', 0, 7200);
+      const pad = host.querySelector('[data-pad="A"]');
+      const sound = host.querySelector('[data-action="sound"]');
+      const focused = { pad, sound, outside }[target];
+      focused.focus();
+      expect(document.activeElement).toBe(focused);
+      render('review', 0, 12000);
+      expect(pad.disabled).toBe(true);
+      expect(document.activeElement).toBe(target === 'pad' ? host : focused);
+
+      render('answer', 1, 7200);
+      document.activeElement.dispatchEvent(synthetic('keydown', NOW, { code: 'KeyD' }));
+      expect(onPad.mock.calls.map(([key]) => key)).toEqual(target === 'outside' ? [] : ['D']);
+    } finally {
+      unbind();
+      view.dispose();
+    }
+  });
+
   it('ECHO-08 erases the call before the first early answer', () => {
     // The gate renders synthetic grove snapshots straight into the view,
     // so every expectation below is hardcoded against the ticket times.

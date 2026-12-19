@@ -249,9 +249,11 @@ export function create({ container, params, element }) {
     session.restart();
   };
 
-  const onSpeaker = () => {
+  const onSpeaker = (event) => {
     if (disposed) return;
     toggleSound();
+    // Return pointer users to the dive while keeping keyboard focus on Sound.
+    if (event.detail > 0) element.focus({ preventScroll: true });
   };
   const onReplay = () => {
     if (disposed) return;

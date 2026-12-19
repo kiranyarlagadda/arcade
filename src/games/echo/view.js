@@ -328,9 +328,14 @@ export function createView(container, onAction) {
     hint.textContent = result ? (stats.crown ? '♛ Crown · ' : '') + stats.apples + '/8 apples'
       : idle ? 'Try a bird' : sampling ? 'Tap each flash' : call ? 'Remember' : phase === 'answer' ? 'Tap it back' : '';
     hint.hidden = !hint.textContent;
+    const padsDisabled = paused || !PAD_LIVE.has(phase);
+    // Disabling a focused pad would drop subsequent key events outside the game.
+    if (padsDisabled && pads.includes(root.getRootNode().activeElement)) {
+      container.focus({ preventScroll: true });
+    }
     birds.forEach((bird, i) => {
       bird.dataset.singing = String(bird.dataset.bird === sung);
-      pads[i].disabled = paused || !PAD_LIVE.has(phase);
+      pads[i].disabled = padsDisabled;
     });
 
     $('.echo-strips').hidden = !(call || phase === 'answer' || review);

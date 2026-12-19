@@ -937,6 +937,43 @@ it('retains launch capture through clear and rejects frozen or modified strokes'
   }
 });
 
+it('SW-012 keeps launch and pause available after pointer clicks on Sound', () => {
+  const element = document.createElement('div');
+  element.tabIndex = 0;
+  document.body.append(element);
+  const states = [];
+  element.addEventListener('game-state', event => states.push(event.detail.state));
+  const game = create({ element, container: element, params: { sound: false } });
+  const speaker = element.querySelector('.undertow-speaker');
+  const clickSound = () => {
+    speaker.focus();
+    speaker.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+  };
+  const tap = code => {
+    for (const type of ['keydown', 'keyup']) {
+      document.activeElement.dispatchEvent(new KeyboardEvent(type, { code, bubbles: true, cancelable: true }));
+    }
+  };
+  try {
+    clickSound();
+    expect(speaker.getAttribute('aria-pressed')).toBe('true');
+    tap('ArrowDown');
+    expect(states).toEqual(['idle', 'running']);
+    clickSound();
+    expect(speaker.getAttribute('aria-pressed')).toBe('false');
+    tap('KeyP');
+    expect(states).toEqual(['idle', 'running', 'paused']);
+
+    tap('KeyP');
+    speaker.focus();
+    speaker.click();
+    expect(document.activeElement).toBe(speaker);
+  } finally {
+    game.dispose();
+    element.remove();
+  }
+});
+
 it('silences host and manual freezes, including receipt tails and overlapping pauses', () => {
   const sound = { stop: vi.fn(), unlock: vi.fn(), play: vi.fn(), setEnabled: vi.fn(), dispose: vi.fn() };
   const spy = vi.spyOn(soundEngine, 'mountSound').mockReturnValue(sound);
