@@ -3,6 +3,26 @@ import { CHARTS, cellIndex, chart, species } from '../src/games/undertow/charts.
 import { forecast, move } from '../src/games/undertow/motion.js';
 import { cargo, collect, initial, launch, settle, step } from '../src/games/undertow/rules.js';
 
+/** Superscript digits repeat the stroke before them in a route string. */
+const SUPERSCRIPTS = { '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9' };
+
+/**
+ * Folds step across a route for one already-launched dive: every character
+ * is a stroke, '.' waits, and a run of superscript digits repeats the
+ * stroke before it that many times. Exactly one launch per dive happens
+ * before the fold; the fold never launches on its own.
+ * @param {object} s the wet state at the start of the route
+ * @param {string} route the strokes, with optional superscript exponents
+ * @returns {object} the state after the last stroke of the route
+ */
+function replay(s, route) {
+  const strokes = route.replace(/([DULR.])([⁰¹²³⁴⁵⁶⁷⁸⁹]+)/g,
+    (all, stroke, exponent) => stroke.repeat([...exponent].map((digit) => SUPERSCRIPTS[digit]).join('')));
+  let folded = s;
+  for (const stroke of strokes) folded = step(folded, stroke);
+  return folded;
+}
+
 it('UNDERTOW-01 preserves chart slots and fresh deck records', () => {
   // Two fresh deck records: distinct objects, each equal to the literal deck state.
   const first = initial();
@@ -250,4 +270,98 @@ it('UNDERTOW-05 grants the hatch priority and retains fatal catches', () => {
   expect(step(hatched, 'D')).toBe(hatched);
   expect(step(iced, 'D')).toBe(iced);
   expect(step(done, 'D')).toBe(done);
+});
+
+it('UNDERTOW-06 banks 1062 across three charts and protects earlier hauls', () => {
+  // Dive 1 Glass: exactly one launch, then the eight Downs of the route.
+  // The cargo checkpoints at ticks 3, 6 and 8 read cell, air, mask and
+  // subtotal in that order.
+  let s = replay(launch(initial()), 'D³');
+  expect(s.tick).toBe(3);
+  expect([s.x * 10 + s.y, s.air, s.taken, cargo(1, s.taken).subtotal]).toEqual([53, 29, 3, 80]);
+
+  s = replay(s, 'D³');
+  expect(s.tick).toBe(6);
+  expect([s.x * 10 + s.y, s.air, s.taken, cargo(1, s.taken).subtotal]).toEqual([46, 23, 7, 200]);
+
+  s = replay(s, 'D²');
+  expect(s.tick).toBe(8);
+  expect([s.x * 10 + s.y, s.air, s.taken, cargo(1, s.taken).subtotal]).toEqual([48, 18, 15, 410]);
+
+  // Ticks 9 to 16: eight Ups ride the reversed pulses home and settle at
+  // hatch 40 on tick 16, banking 350 base + 60 pairs + 20 air = 430.
+  s = replay(s, 'U⁸');
+  expect([s.phase, s.tick, s.air]).toEqual(['receipt', 16, 10]);
+  expect([s.lastAward, s.bank]).toEqual([430, 430]);
+  const glassAward = cargo(1, s.taken);
+  expect([glassAward.base, glassAward.pairs, s.lastAward - glassAward.subtotal]).toEqual([350, 60, 20]);
+  const glassReceipt = s;
+
+  // Dive 2 Mirror: the fresh launch keeps the Glass haul, and eight Downs
+  // then seven Ups stop at 11 on tick 15 with air 11 and mask 7.
+  s = replay(launch(s), 'D⁸U⁷');
+  expect(s.tick).toBe(15);
+  expect([s.x * 10 + s.y, s.air, s.taken]).toEqual([11, 11, 7]);
+
+  // Ticks 16 to 19: three Rights cross slack row 1 and the last Up settles
+  // at hatch 40 on tick 19: 300 base + 30 pairs + 14 air = 344 banks 774.
+  s = replay(s, 'RRRU');
+  expect([s.phase, s.tick, s.air]).toEqual(['receipt', 19, 7]);
+  expect([s.lastAward, s.bank]).toEqual([344, 774]);
+  const mirrorAward = cargo(2, s.taken);
+  expect([mirrorAward.base, mirrorAward.pairs, s.lastAward - mirrorAward.subtotal]).toEqual([300, 30, 14]);
+
+  // Dive 3 Trench: eight Downs, seven Ups, three Lefts and one Up complete
+  // the expedition on tick 19 with 250 base + 30 pairs + 8 air = 288,
+  // banking 1062 with ten landed and three returns.
+  s = replay(launch(s), 'D⁸U⁷LLLU');
+  expect([s.phase, s.tick, s.air]).toEqual(['complete', 19, 4]);
+  expect([s.lastAward, s.bank, s.landed, s.returns]).toEqual([288, 1062, 10, 3]);
+  const trenchAward = cargo(3, s.taken);
+  expect([trenchAward.base, trenchAward.pairs, s.lastAward - trenchAward.subtotal]).toEqual([250, 30, 8]);
+
+  // Fork the Glass receipt: twenty Down strokes fold back the very same
+  // receipt, and the frozen fork still reads phase receipt, tick 16.
+  const forked = Object.freeze({ ...glassReceipt });
+  let echoed = forked;
+  for (let i = 0; i < 20; i += 1) echoed = step(echoed, 'D');
+  expect(echoed).toEqual(forked);
+  expect([forked.phase, forked.tick, forked.bank]).toEqual(['receipt', 16, 430]);
+
+  // A Mirror fork off the same receipt drowns on slack row 1: one Down
+  // then twenty-eight waits drain the 29-mark tank, losing at 41 while the
+  // earlier hauls stay protected at 430 banked, four landed, one return.
+  const drowned = replay(launch(forked), 'D' + '.'.repeat(28));
+  expect([drowned.phase, drowned.x * 10 + drowned.y, drowned.air]).toEqual(['lost', 41, 0]);
+  expect([drowned.bank, drowned.landed, drowned.returns]).toEqual([430, 4, 1]);
+
+  // Both endings ignore step and launch: the drowned fork and the finished
+  // expedition hand back the very record they were given for twenty more
+  // strokes and for any launch, while the receipt fork already ignored its
+  // twenty Downs above.
+  let ignored = drowned;
+  for (let i = 0; i < 20; i += 1) ignored = step(ignored, 'R');
+  expect(ignored).toEqual(drowned);
+  expect(launch(drowned)).toBe(drowned);
+  let finished = s;
+  for (let i = 0; i < 20; i += 1) finished = step(finished, 'U');
+  expect(finished).toEqual(s);
+  expect(launch(s)).toBe(s);
+
+  // Glass DDDUUULU: the third Up strikes ice outside column 4 and stays at
+  // 51, L walks back to the hatch column, and the eighth stroke banks
+  // 70 base + 10 pairs + 48 air = 128.
+  const detour = replay(launch(initial()), 'DDDUUULU');
+  expect([detour.phase, detour.tick, detour.air, detour.lastAward]).toEqual(['receipt', 8, 24, 128]);
+
+  // Glass at 43 on tick 6 with nine air: the first two waits hold the cell
+  // at eight and seven air, and the third wait lands the reversed pulse
+  // that drifts into 33 at six air.
+  let waiting = Object.freeze({ phase: 'wet', dive: 1, x: 4, y: 3, tick: 6, air: 9, taken: 0, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  waiting = step(waiting, '.');
+  expect([waiting.x * 10 + waiting.y, waiting.air]).toEqual([43, 8]);
+  waiting = step(waiting, '.');
+  expect([waiting.x * 10 + waiting.y, waiting.air]).toEqual([43, 7]);
+  waiting = step(waiting, '.');
+  expect([waiting.x * 10 + waiting.y, waiting.air]).toEqual([33, 6]);
 });
