@@ -188,3 +188,101 @@ it('FOLD-08 settles each arrival once and retains the better fare', () => {
     },
   ]);
 });
+
+// ---- FOLD-09 helpers. The gate drives the keyboard path on a focused
+// host and the native crease select, so its host box is stubbed narrow:
+// happy-dom performs no layout and would otherwise report width 0 and
+// keep the crease buttons.
+/**
+ * @param {number} stage
+ */
+function mountNarrow(stage) {
+  const host = document.createElement('div');
+  host.tabIndex = 0; // focusable, so host focus exists for the keys
+  host.getBoundingClientRect = () => ({
+    width: 480,
+    height: 720,
+    top: 0,
+    left: 0,
+    right: 480,
+    bottom: 720,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  });
+  document.body.appendChild(host);
+  const instance = create({ container: host, params: { stage, sound: false }, element: host });
+  mounted.push({ host, instance });
+  return { host, instance };
+}
+
+it('FOLD-09 routes one gesture to one fold and keeps selection on undo', () => {
+  const { host } = mountNarrow(2);
+  const root = host.querySelector('.fold-root');
+  const select = root.querySelector('.fold-select');
+  const solid = () => root.querySelector('[data-ink="solid"]').getAttribute('data-cell');
+  const hud = () => root.querySelector('.fold-hud').textContent;
+  const seam = () => root.querySelector('[data-seam]').getAttribute('data-seam');
+  const key = (init) => {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    host.dispatchEvent(event);
+    return event;
+  };
+
+  // The chooser labels every crease with its spoken axis and boundary.
+  const labels = Array.from(root.querySelectorAll('option')).map((option) =>
+    option.getAttribute('aria-label'),
+  );
+  expect(labels).toEqual(['Vertical between C and D', 'Horizontal between 3 and 4']);
+
+  // Focus the stage 2 host: ArrowLeft wraps V3 around to H3, ghost B5.
+  host.focus();
+  expect(key({ key: 'ArrowLeft' }).defaultPrevented).toBe(true); // handled keys are prevented
+  expect(seam()).toBe('H3');
+  expect(root.querySelector('[data-ink="ghost"]').getAttribute('data-cell')).toBe('2,5');
+
+  // Space commits that fold: B5, no punch, one move.
+  key({ key: ' ' });
+  expect(solid()).toBe('2,5');
+  expect(hud()).toBe('1 fold · par 2');
+  expect(root.querySelectorAll('.fold-punch-done')).toHaveLength(0);
+
+  // A repeated Space and a modified Ctrl+Z change nothing.
+  key({ key: ' ', repeat: true });
+  key({ key: 'z', ctrlKey: true });
+  expect(solid()).toBe('2,5');
+  expect(hud()).toBe('1 fold · par 2');
+
+  // Plain z walks the fold back: B2, no punches, H3 still selected.
+  key({ key: 'z' });
+  expect(solid()).toBe('2,2');
+  expect(hud()).toBe('0 folds · par 2');
+  expect(root.querySelectorAll('.fold-punch-done')).toHaveLength(0);
+  expect(seam()).toBe('H3');
+
+  // Selecting V3 through the native select changes the selection only;
+  // pointerdown and pointerup on Fold commit nothing in happy-dom.
+  select.value = 'V3';
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  const fold = root.querySelector('[data-action="fold"]');
+  fold.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+  fold.dispatchEvent(new Event('pointerup', { bubbles: true }));
+  expect(hud()).toBe('0 folds · par 2');
+  expect(solid()).toBe('2,2');
+  expect(seam()).toBe('V3');
+
+  // One explicit click folds V3: E2 with punch ①, one move.
+  fold.click();
+  expect(solid()).toBe('5,2');
+  expect(hud()).toBe('1 fold · par 2');
+  expect(root.querySelectorAll('.fold-punch-done')).toHaveLength(1);
+
+  // A bubbling Enter from a native button stays unprevented and asks
+  // the host for nothing.
+  const undo = root.querySelector('[data-action="undo"]');
+  const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  undo.dispatchEvent(enter);
+  expect(enter.defaultPrevented).toBe(false);
+  expect(hud()).toBe('1 fold · par 2');
+  expect(solid()).toBe('5,2');
+});

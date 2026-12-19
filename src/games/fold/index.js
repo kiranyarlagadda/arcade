@@ -133,7 +133,60 @@ export function create({ container, params, element }) {
     emit('game-result', payload);
   }
 
+  /**
+   * Keyboard parity for the host: arrows cycle the listed creases with
+   * wrap, Enter and Space fold during play or request Next on results,
+   * Z undoes and R restarts. Repeats, composition and modified keys are
+   * left to the browser, and only the handled keys are prevented.
+   * @param {KeyboardEvent} event
+   */
+  function onKeydown(event) {
+    if (disposed || paused) {
+      return;
+    }
+    if (event.target !== element) {
+      return; // a native control owns its own keys
+    }
+    if (event.repeat || event.isComposing) {
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    const creases = level(stageId).creases;
+    const index = creases.indexOf(selected);
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowRight': {
+        const delta = event.key === 'ArrowLeft' ? -1 : 1;
+        const next = creases[(index + delta + creases.length) % creases.length];
+        dispatch({ action: 'select', crease: next });
+        break;
+      }
+      case 'Enter':
+      case ' ':
+        if (won(run)) {
+          dispatch({ action: 'next' }); // next arrives with ticket 10
+        } else {
+          dispatch({ action: 'fold' });
+        }
+        break;
+      case 'z':
+      case 'Z':
+        dispatch({ action: 'undo' });
+        break;
+      case 'r':
+      case 'R':
+        dispatch({ action: 'restart' });
+        break;
+      default:
+        return; // not handled: the key keeps its default
+    }
+    event.preventDefault();
+  }
+
   view.bind(dispatch, controller.signal);
+  element.addEventListener('keydown', onKeydown);
   render();
   emit('game-state', { state: 'running' });
 
@@ -149,6 +202,7 @@ export function create({ container, params, element }) {
       return;
     }
     disposed = true;
+    element.removeEventListener('keydown', onKeydown);
     controller.abort();
     view.dispose();
   }

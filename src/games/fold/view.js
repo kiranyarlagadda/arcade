@@ -485,6 +485,20 @@ export function createView(container) {
     return width > 0 && width < 600;
   }
 
+  /**
+   * The spoken name of one crease: its axis and the boundary it runs
+   * between — letters for the columns a V crosses, numbers for the rows
+   * an H crosses.
+   * @param {string} crease
+   * @returns {string}
+   */
+  function creaseLabel(crease) {
+    const n = Number(crease[1]);
+    return crease[0] === 'V'
+      ? `Vertical between ${String.fromCharCode(64 + n)} and ${String.fromCharCode(64 + n + 1)}`
+      : `Horizontal between ${n} and ${n + 1}`;
+  }
+
   function buildChooser(stage) {
     chooser.textContent = '';
     if (chooserMode === 'select') {
@@ -495,6 +509,7 @@ export function createView(container) {
         const option = document.createElement('option');
         option.value = crease;
         option.textContent = crease;
+        option.setAttribute('aria-label', creaseLabel(crease));
         select.appendChild(option);
       }
       wrap.appendChild(select);
@@ -505,12 +520,7 @@ export function createView(container) {
       const button = htmlEl('button', 'fold-crease', crease);
       button.type = 'button';
       button.dataset.crease = crease;
-      const n = Number(crease[1]);
-      const axis =
-        crease[0] === 'V'
-          ? `vertical crease between columns ${n} and ${n + 1}`
-          : `horizontal crease between rows ${n} and ${n + 1}`;
-      button.setAttribute('aria-label', `${crease} — ${axis}`);
+      button.setAttribute('aria-label', creaseLabel(crease));
       chooser.appendChild(button);
     }
   }
@@ -743,6 +753,40 @@ export function createView(container) {
     observer.observe(container);
   }
 
+  // ---- Focus hygiene: a focused control that disappears or disables
+  // would drop focus to the body. Hand it back to the host while focus
+  // is still on one of ours — never pulling focus that belongs to
+  // another mounted instance.
+  /**
+   * @param {Element} control
+   */
+  function releaseFocus(control) {
+    if (document.activeElement === control) {
+      container.focus();
+    }
+  }
+
+  /**
+   * @param {Element} scope
+   */
+  function releaseFocused(scope) {
+    const active = document.activeElement;
+    if (active !== null && scope.contains(active)) {
+      container.focus();
+    }
+  }
+
+  /**
+   * Disable a control, returning focus to the host first when the
+   * control itself holds it.
+   * @param {HTMLButtonElement | HTMLSelectElement} control
+   * @param {boolean} disabled
+   */
+  function disableControl(control, disabled) {
+    releaseFocus(control);
+    control.disabled = disabled;
+  }
+
   /**
    * @param {FoldViewModel} model
    */
@@ -837,17 +881,26 @@ export function createView(container) {
 
     // Crease chooser: buttons by default, a labeled select below 600 px.
     const mode = isNarrow() ? 'select' : 'buttons';
+    if (mode === 'select') {
+      root.classList.add('fold-narrow');
+    } else {
+      root.classList.remove('fold-narrow');
+    }
     if (mode !== chooserMode || stage.id !== chooserStageId) {
+      releaseFocused(chooser);
       chooserMode = mode;
       chooserStageId = stage.id;
       buildChooser(stage);
+    }
+    if (finished) {
+      releaseFocused(chooser);
     }
     chooser.hidden = finished;
     const frozen = finished || paused;
     if (mode === 'select') {
       const select = chooser.querySelector('select');
       if (select) {
-        select.disabled = frozen;
+        disableControl(select, frozen);
         if (stage.creases.includes(selected)) {
           select.value = selected;
         }
@@ -857,7 +910,7 @@ export function createView(container) {
         const on = button.dataset.crease === selected;
         button.classList.toggle('fold-crease-on', on);
         button.setAttribute('aria-pressed', on ? 'true' : 'false');
-        button.disabled = frozen;
+        disableControl(button, frozen);
       }
     }
 
@@ -865,6 +918,7 @@ export function createView(container) {
     // once the ticket is stamped.
     if (finished) {
       if (!winShown) {
+        releaseFocused(actions);
         actions.textContent = '';
         actions.append(tally, replayButton, nextButton);
         winShown = true;
@@ -875,13 +929,14 @@ export function createView(container) {
       nextButton.textContent = stage.id === 8 ? 'First Crossing' : 'Next';
     } else {
       if (winShown) {
+        releaseFocused(actions);
         actions.textContent = '';
         actions.append(foldButton, undoButton, restartButton);
         winShown = false;
       }
-      foldButton.disabled = paused || !predicted.ok;
-      undoButton.disabled = paused || moveCount === 0;
-      restartButton.disabled = paused;
+      disableControl(foldButton, paused || !predicted.ok);
+      disableControl(undoButton, paused || moveCount === 0);
+      disableControl(restartButton, paused);
     }
   }
 
