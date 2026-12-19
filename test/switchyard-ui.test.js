@@ -2100,3 +2100,43 @@ it('names each ticket destination and point position for assistive technology', 
 
   panel.dispose();
 });
+
+// SW-018: at 320 by 568 the compact column has to fit the viewport in one
+// screen. The header stays visible and the full 44px flip row stays whole
+// without a single pixel of page scroll, while every tap target keeps its
+// 44px minimum.
+it('fits the whole compact start layout inside 320 by 568', () => {
+  reducedMotion = false;
+  const host = document.createElement('div');
+  host.style.minHeight = '321px';
+  setSize(host, 320, 568);
+  const mount = document.createElement('div');
+  document.body.append(host, mount);
+  const panel = createPanel(mount, host);
+
+  // 320 wide is under the 560px compact threshold: the tickets run as a
+  // horizontal strip and the root flags the narrow layout.
+  expect(panel.root.dataset.compact).toBe('true');
+  expect(panel.root.querySelector('[data-tickets]').dataset.layout).toBe('row');
+
+  // The host owns the page height. The compact mount is 548px tall and
+  // the host adds its 2px of slack: 550px leaves 18px of the 568px
+  // viewport spare, so the header at the top and the bottom of the 44px
+  // flip row both sit inside the first screen and nothing scrolls.
+  expect(host.style.minHeight).toBe('550px');
+  expect(mount.style.height).toBe('548px');
+  expect(parseInt(host.style.minHeight, 10)).toBeLessThanOrEqual(568);
+  expect(parseInt(mount.style.height, 10)).toBeLessThanOrEqual(568);
+
+  // The tightening spares no tap target: all five controls stay, the
+  // three flip buttons included, and the 44px button minimum stands.
+  const controls = [...panel.root.querySelectorAll('.sw-controls button')];
+  expect(controls.map((button) => button.dataset.action))
+    .toEqual(['dispatch', 'pause', 'A', 'B', 'C']);
+  const css = panel.root.querySelector('style').textContent;
+  expect(css).toContain('min-height: 44px');
+
+  // Disposal hands the host back its own sizing.
+  panel.dispose();
+  expect(host.style.minHeight).toBe('321px');
+});

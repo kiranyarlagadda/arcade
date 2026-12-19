@@ -12,7 +12,10 @@ const BLOCK_NAMES = ['Gate', 'A', 'B', 'C'];
 const POINT_NAMES = [null, 'A', 'B', 'C'];
 const SHAPE_NAMES = { 1: 'circle', 2: 'triangle', 3: 'square' };
 const COMPACT_WIDTH = 560;
-const COMPACT_HEIGHT = 596;
+// The compact column has to fit a 568px-tall phone viewport in one
+// screen: 548px of mount plus the host's 2px of slack keeps the header
+// and the whole 44px flip row above the fold without scrolling.
+const COMPACT_HEIGHT = 548;
 const SLIDE_MS = 180;
 
 // The result panel and the polite announcement share one headline.
@@ -121,8 +124,12 @@ const SCOPED_CSS = `
   min-height: 0;
   gap: 6px;
 }
+.sw-root[data-compact="true"] {
+  gap: 4px;
+}
 .sw-root[data-compact="true"] .sw-main {
   flex-direction: column;
+  gap: 4px;
 }
 .sw-board {
   display: block;
@@ -141,6 +148,7 @@ const SCOPED_CSS = `
 }
 .sw-root[data-compact="true"] .sw-side {
   flex: none;
+  gap: 4px;
 }
 .sw-tickets {
   display: flex;
@@ -166,6 +174,9 @@ const SCOPED_CSS = `
 .sw-tickets[data-layout="row"] .sw-ticket-fields {
   width: 100%;
   text-align: center;
+}
+.sw-root[data-compact="true"] .sw-tickets[data-layout="row"] .sw-ticket {
+  padding: 2px;
 }
 .sw-ticket {
   display: flex;
@@ -262,6 +273,7 @@ const SCOPED_CSS = `
 }
 .sw-root[data-compact="true"] .sw-controls {
   grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
 }
 .sw-root[data-compact="true"] .sw-btn { grid-column: span 2; }
 .sw-root[data-compact="true"] .sw-btn:nth-child(-n+2) { grid-column: span 3; }
