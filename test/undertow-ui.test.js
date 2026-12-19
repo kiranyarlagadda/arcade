@@ -691,6 +691,18 @@ it('UNDERTOW-11 emits one loss after a stationary receipt and blocked storage', 
     expect(bankText()).toBe('Bank 0');
     expect(replay.hidden).toBe(true);
 
+    expect.soft(container.querySelector('.undertow-live').childElementCount).toBe(0);
+    // Reads recover, but writes remain denied. Neither a missing key nor
+    // a malformed prefix can replace the earned in-memory maximum.
+    for (const saved of [null, '999junk']) {
+      getItem.mockReturnValue(saved);
+      stroke('ArrowDown');
+      for (let i = 0; i < 31 * 6; i++) advance(100);
+      expect.soft(results.at(-1).stats.score).toBe(0);
+      expect.soft(results.at(-1).best).toBe(128);
+      game.restart();
+    }
+
     // Double dispose retires every owned node and the one observer, and
     // the second call is inert.
     game.dispose();
@@ -730,37 +742,47 @@ it('UNDERTOW-12 releases all resources across 50 registered wet mounts', async (
   // audio engine are what mount here.
   vi.restoreAllMocks();
 
-  // The dispose audit's counters: every listener registration, timer,
-  // animation frame and observer is counted, capture listeners included,
-  // and a leak shows up as a nonzero balance at the end.
-  const counts = {
-    listeners: 0,
-    timeouts: 0,
-    raf: 0,
-    resizeObservers: 0,
-    intersectionObservers: 0,
+  // Track actual identities so an unmatched removal cannot mask a leak.
+  const listeners = [];
+  const timers = new Set();
+  const observers = new Set();
+  const contexts = new Set();
+  const identity = (target, [type, callback, options]) => {
+    const capture = typeof options === 'boolean' ? options : !!options?.capture;
+    return listeners.findIndex(item => item.target === target && item.type === type &&
+      item.callback === callback && item.capture === capture);
   };
-
-  const originalAddEventListener = EventTarget.prototype.addEventListener;
-  const originalRemoveEventListener = EventTarget.prototype.removeEventListener;
-  EventTarget.prototype.addEventListener = function (...args) {
-    counts.listeners++;
+  // Vitest may expose Node.js EventTarget globally. Instrument the DOM realm.
+  const targetPrototype = Object.getPrototypeOf(Node.prototype);
+  const originalAddEventListener = targetPrototype.addEventListener;
+  const originalRemoveEventListener = targetPrototype.removeEventListener;
+  targetPrototype.addEventListener = function (...args) {
+    const [type, callback, options] = args;
+    if (identity(this, args) < 0) {
+      listeners.push({ target: this, type, callback,
+        capture: typeof options === 'boolean' ? options : !!options?.capture });
+    }
     return originalAddEventListener.apply(this, args);
   };
-  EventTarget.prototype.removeEventListener = function (...args) {
-    counts.listeners--;
+  targetPrototype.removeEventListener = function (...args) {
+    const index = identity(this, args);
+    if (index >= 0) listeners.splice(index, 1);
     return originalRemoveEventListener.apply(this, args);
   };
 
   const originalSetTimeout = globalThis.setTimeout;
   const originalClearTimeout = globalThis.clearTimeout;
-  globalThis.setTimeout = function (...args) {
-    counts.timeouts++;
-    return originalSetTimeout.apply(this, args);
+  globalThis.setTimeout = (callback, ...args) => {
+    const id = originalSetTimeout((...values) => {
+      timers.delete(id);
+      callback(...values);
+    }, ...args);
+    timers.add(id);
+    return id;
   };
-  globalThis.clearTimeout = function (...args) {
-    counts.timeouts--;
-    return originalClearTimeout.apply(this, args);
+  globalThis.clearTimeout = id => {
+    timers.delete(id);
+    originalClearTimeout(id);
   };
 
   const originalRAF = globalThis.requestAnimationFrame;
@@ -769,11 +791,9 @@ it('UNDERTOW-12 releases all resources across 50 registered wet mounts', async (
   const pending = new Map();
   globalThis.requestAnimationFrame = function (cb) {
     const id = nextId++;
-    counts.raf++;
     const timer = originalSetTimeout(() => {
       if (!pending.has(id)) return;
       pending.delete(id);
-      counts.raf--;
       cb(originalNow());
     }, 0);
     pending.set(id, timer);
@@ -783,7 +803,6 @@ it('UNDERTOW-12 releases all resources across 50 registered wet mounts', async (
     if (!pending.has(id)) return;
     originalClearTimeout(pending.get(id));
     pending.delete(id);
-    counts.raf--;
   };
   function originalNow() {
     return typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -791,24 +810,21 @@ it('UNDERTOW-12 releases all resources across 50 registered wet mounts', async (
 
   const OriginalResizeObserver = globalThis.ResizeObserver;
   const OriginalIntersectionObserver = globalThis.IntersectionObserver;
-  globalThis.ResizeObserver = class {
-    observe() {
-      counts.resizeObservers++;
+  class Observer {
+    targets = new Set();
+    observe(target) { this.targets.add(target); observers.add(this); }
+    unobserve(target) {
+      this.targets.delete(target);
+      if (!this.targets.size) observers.delete(this);
     }
-    unobserve() {}
-    disconnect() {
-      counts.resizeObservers--;
-    }
-  };
-  globalThis.IntersectionObserver = class {
-    observe() {
-      counts.intersectionObservers++;
-    }
-    unobserve() {}
-    disconnect() {
-      counts.intersectionObservers--;
-    }
-  };
+    disconnect() { this.targets.clear(); observers.delete(this); }
+  }
+  globalThis.ResizeObserver = globalThis.IntersectionObserver = Observer;
+  let opened = 0;
+  vi.stubGlobal('AudioContext', class {
+    constructor() { contexts.add(this); opened++; }
+    async close() { contexts.delete(this); }
+  });
 
   // One uncaptured macrotask turn per flush: it lets the mutation
   // observer deliver an attribute change without a counted timer, and
@@ -847,8 +863,11 @@ it('UNDERTOW-12 releases all resources across 50 registered wet mounts', async (
 
       // The sound flag rides the live parameter path twice, each set
       // delivered through its own separate mutation flush.
+      expect(listeners.some(item => item.target === el && item.type === 'keydown' && item.capture)).toBe(true);
       el.setAttribute('sound', 'true');
       await flush();
+      el.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyX' }));
+      expect(contexts.size).toBe(1);
       el.setAttribute('sound', 'false');
       await flush();
 
@@ -864,12 +883,15 @@ it('UNDERTOW-12 releases all resources across 50 registered wet mounts', async (
       el.removeEventListener('game-state', onState);
       expect(states).toEqual(['running']);
       el.remove();
+      expect(listeners.map(item => item.type)).toEqual(['game-result']);
+      expect([contexts.size, timers.size, pending.size, observers.size, el.children.length]).toEqual([0, 0, 0, 0, 0]);
     }
   } finally {
+    vi.unstubAllGlobals();
     contextSpy.mockRestore();
     document.removeEventListener('game-result', onResult);
-    EventTarget.prototype.addEventListener = originalAddEventListener;
-    EventTarget.prototype.removeEventListener = originalRemoveEventListener;
+    targetPrototype.addEventListener = originalAddEventListener;
+    targetPrototype.removeEventListener = originalRemoveEventListener;
     globalThis.setTimeout = originalSetTimeout;
     globalThis.clearTimeout = originalClearTimeout;
     globalThis.requestAnimationFrame = originalRAF;
@@ -880,10 +902,65 @@ it('UNDERTOW-12 releases all resources across 50 registered wet mounts', async (
 
   expect(readyEvents).toBe(50);
   expect(resultEvents).toBe(0);
-  expect(counts.listeners).toBe(0);
-  expect(counts.timeouts).toBe(0);
-  expect(counts.raf).toBe(0);
-  expect(counts.resizeObservers).toBe(0);
-  expect(counts.intersectionObservers).toBe(0);
+  expect(listeners).toHaveLength(0);
+  expect(opened).toBe(50);
   expect(document.querySelectorAll('canvas').length).toBe(0);
+});
+
+it('retains launch capture through clear and rejects frozen or modified strokes', () => {
+  const el = document.createElement('div');
+  const pad = el.appendChild(document.createElement('div'));
+  let wet = false;
+  const input = bindInput(el, pad, {
+    pressDown: () => { input.clear(); return true; },
+    canSwim: () => wet,
+  });
+  try {
+    const down = pad.querySelector('[data-dir=D]');
+    down.setPointerCapture = vi.fn();
+    down.releasePointerCapture = vi.fn();
+    down.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7, bubbles: true }));
+    expect.soft(down.releasePointerCapture).not.toHaveBeenCalled();
+    input.clear();
+    expect(down.releasePointerCapture).toHaveBeenCalledTimes(1);
+    for (const dir of ['L', 'R', 'U']) {
+      pad.querySelector('[data-dir=' + dir + ']').click();
+      expect.soft(input.take()).toBe('.');
+    }
+    wet = true;
+    const chord = new KeyboardEvent('keydown', { code: 'ArrowLeft', shiftKey: true, cancelable: true });
+    el.dispatchEvent(chord);
+    expect.soft(chord.defaultPrevented).toBe(false);
+    expect.soft(input.take()).toBe('.');
+  } finally {
+    input.dispose();
+  }
+});
+
+it('silences host and manual freezes, including receipt tails and overlapping pauses', () => {
+  const sound = { stop: vi.fn(), unlock: vi.fn(), play: vi.fn(), setEnabled: vi.fn(), dispose: vi.fn() };
+  const spy = vi.spyOn(soundEngine, 'mountSound').mockReturnValue(sound);
+  const element = document.createElement('div');
+  const game = create({ element, container: element, params: { sound: true } });
+  const key = code => element.dispatchEvent(new KeyboardEvent('keydown', { code }));
+  try {
+    game.pause();
+    expect.soft(sound.stop).toHaveBeenCalled();
+    key('ArrowDown');
+    expect.soft(element.querySelector('.undertow-pulse').textContent).toBe('');
+    game.resume();
+    key('ArrowDown');
+    key('KeyP');
+    game.pause();
+    game.resume();
+    expect.soft(sound.setEnabled).toHaveBeenLastCalledWith(false);
+    key('KeyM');
+    expect.soft(element.dataset.sound).toBe('true');
+    key('KeyP');
+    expect.soft(sound.setEnabled).toHaveBeenLastCalledWith(true);
+    expect(sound.play).not.toHaveBeenCalled();
+  } finally {
+    game.dispose();
+    spy.mockRestore();
+  }
 });

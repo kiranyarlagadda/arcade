@@ -35,9 +35,11 @@ const PAD_CSS = `
 }
 .undertow-pad .undertow-key {
   flex: 1 1 0;
+  padding: 0;
   min-width: 44px;
   min-height: 44px;
   font: inherit;
+  font-size: 12px;
   font-weight: 700;
   color: #eef1f8;
   background: #102940;
@@ -129,8 +131,8 @@ export function bindInput(element, pad, actions) {
         pending = null;
         return;
       }
-      if (!actions.canSwim()) return;
     }
+    if (!actions.canSwim()) return;
     held.set(id, dir);
     pending = { id, dir };
   };
@@ -143,6 +145,7 @@ export function bindInput(element, pad, actions) {
   };
 
   const onKeyDown = (event) => {
+    if (event.target !== element || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
     const dir = KEY_DIRS[event.code];
     if (!dir) return;
     event.preventDefault();
@@ -163,9 +166,10 @@ export function bindInput(element, pad, actions) {
     const dir = padDir(event);
     if (!dir) return;
     element.focus();
-    capture(event.pointerId, event.target.closest('button'));
     event.preventDefault();
     pressSource(event.pointerId, dir);
+    // Launch clears the previous dive synchronously. Capture only the new hold.
+    if (held.has(event.pointerId)) capture(event.pointerId, event.target.closest('button'));
   };
   const onPointerUp = (event) => {
     if (!padDir(event)) return;

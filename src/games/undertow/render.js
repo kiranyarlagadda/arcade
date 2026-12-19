@@ -3,7 +3,7 @@
  * record, the narrow-chart layout math and one mounted light-DOM view.
  * The view never advances rules and installs no gameplay listeners. The
  * host feeds it the session's frames: render(next, stroke) from the
- * publish hook and render(current) from the paint hook, so the 90 ms
+ * publish hook and draw() from the paint hook, so the 90 ms
  * swim and the 90 ms drift ride the session's own animation frame and
  * freeze with it. Terminal transitions and reduced motion snap.
  */
@@ -31,84 +31,91 @@ const NARROW_PAD_PX = 48;
 /** Scoped view styling; the pad buttons carry their own scoped strip. */
 const VIEW_CSS = `
 .undertow-view {
-  position: relative;
-  display: grid;
-  grid-template-areas: 'chart controls' 'chart pad';
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 10px 14px;
-  padding: 10px;
-  color: ${BONE};
-  background: ${ABYSS};
-  font: 600 13px/1.4 system-ui, sans-serif;
+  position:absolute;
+  inset:0;
+  display:grid;
+  grid-template-areas:'chart controls' 'chart pad';
+  grid-template-columns:auto minmax(0,1fr);
+  grid-template-rows:1fr 48px;
+  align-items:center;
+  gap:8px 16px;
+  padding:10px;
+  color:${BONE};
+  background:${ABYSS};
+  font:600 14px/1.25 system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;
 }
-.undertow-view.undertow-narrow {
-  grid-template-areas: 'chart controls' 'pad pad';
-}
-.undertow-chart {
-  grid-area: chart;
-  display: block;
-  background: ${ABYSS};
-}
+.undertow-chart {grid-area:chart}
 .undertow-controls {
-  grid-area: controls;
-  align-self: start;
+  grid-area:controls;
+  display:grid;
+  gap:12px;
+}
+.undertow-title {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  color:${TEAL};
+  letter-spacing:.12em;
+  text-transform:uppercase;
 }
 .undertow-instruments {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  align-items:center;
+  gap:8px 0;
 }
-.undertow-view.undertow-narrow .undertow-instruments {
-  font-size: 11px;
+.undertow-view p {margin:0}
+.undertow-bank,.undertow-cargo {color:${AMBER}}
+.undertow-marker {color:${ROSE}}
+.undertow-hatch,.undertow-result,.undertow-pulse,.undertow-marker {
+  grid-column:1/-1;
 }
-.undertow-view p {
-  margin: 0;
-}
-.undertow-marker {
-  color: ${ROSE};
-}
+.undertow-instruments p:empty {display:none}
 .undertow-hatch {
-  border: 1px solid ${TEAL};
-  border-radius: 6px;
-  padding: 4px 6px;
+  background:${SHELF};
+  color:${TEAL};
+  padding:4px;
 }
 .undertow-hatch.undertow-hatching {
-  color: ${ROSE};
-  border-color: ${ROSE};
-  background: repeating-linear-gradient(45deg, rgba(255, 92, 122, 0.25) 0 6px, transparent 6px 12px);
+  color:${ROSE};
+  background:repeating-linear-gradient(45deg,#ff5c7a33 0 6px,transparent 6px 12px);
 }
-.undertow-tank {
-  display: flex;
-  gap: 2px;
+.undertow-tank {display:flex;gap:2px}
+.undertow-tank span {flex:1;height:7px;border:1px solid ${TEAL}}
+.undertow-tank .undertow-filled {background:${TEAL}}
+.undertow-pad {grid-area:pad;height:48px}
+.undertow-view.undertow-narrow {
+  grid-template-areas:'chart controls' 'pad pad';
+  gap:0 7px;
+  padding:0 4px;
+  font-size:11px;
+  line-height:13px;
 }
-.undertow-tank span {
-  width: 10px;
-  height: 8px;
-  border: 1px solid ${TEAL};
+.undertow-narrow .undertow-controls {
+  grid-template-columns:1fr auto;
+  align-items:center;
+  gap:4px 0;
 }
-.undertow-tank span.undertow-filled {
-  background: ${TEAL};
-}
-.undertow-pad {
-  grid-area: pad;
-  display: flex;
-  gap: 8px;
-  align-items: stretch;
-  touch-action: none;
-}
-.undertow-view.undertow-narrow .undertow-pad {
-  height: ${NARROW_PAD_PX}px;
-}
+.undertow-narrow .undertow-title {font-size:10px;letter-spacing:0;gap:2px}
+.undertow-narrow .undertow-control {padding:0 3px}
+.undertow-narrow .undertow-actions {grid-area:1/2}
+.undertow-narrow .undertow-instruments {grid-area:2/1/3/3}
+.undertow-narrow .undertow-title:has(~ .undertow-actions .undertow-replay:not([hidden])) {display:none}
+.undertow-tiny .undertow-title {font-size:9px}
+.undertow-tiny .undertow-controls {font-size:10px;line-height:11px;gap:1px}
+.undertow-narrow .undertow-instruments {gap:1px 0}
+.undertow-tiny .undertow-instruments {row-gap:0}
+.undertow-narrow .undertow-hatch {padding:1px 3px}
+.undertow-narrow .undertow-marker {display:none}
+.undertow-narrow .undertow-actions {gap:4px}
 .undertow-live {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
+  position:absolute;
+  width:1px;
+  height:1px;
+  overflow:hidden;
+  clip:rect(0 0 0 0);
+  white-space:nowrap;
 }
 `;
 
@@ -137,7 +144,7 @@ let styleRefs = 0;
 export function layout(w, h, dpr) {
   if (!(w > 0) || !(h > 0)) return null;
   const reserved = w < NARROW_WIDTH ? NARROW_PAD_PX : 0;
-  const available = Math.min(h - reserved, w * 0.52);
+  const available = reserved ? Math.min(h - reserved, w * .52) : Math.min(h - 20, w * .58, w - 240);
   const side = 9 * Math.floor(available / 9);
   const ratio = Math.min(dpr > 0 ? dpr : 1, 2);
   return { side, cell: side / 9, dpr: ratio, width: side * ratio, height: side * ratio };
@@ -221,7 +228,8 @@ function arrow(dir) {
  * @typedef {object} View
  * @property {HTMLElement} pad the four-target touch strip
  * @property {HTMLElement} controls the instrument column
- * @property {(state: import('./rules.js').State, stroke?: string) => void} render
+ * @property {(state: import('./rules.js').State, stroke?: string, paused?: boolean) => void} render
+ * @property {() => void} draw
  * @property {(w: number, h: number, dpr: number) => void} resize
  * @property {() => void} dispose
  */
@@ -283,7 +291,14 @@ export function mountView(container) {
   live.setAttribute('aria-live', 'polite');
 
   root.append(canvas, controls, pad, live);
-  controls.append(instruments);
+  const title = document.createElement('div');
+  title.className = 'undertow-title';
+  title.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+    <path d="M1 4h7m8 0h7M4 17C-1 23 17 24 21 16"/>
+    <path stroke="${BONE}" d="M6 14v-3a6 6 0 0 1 12 0v3Z"/>
+    <path fill="${AMBER}" stroke="none" d="m12 14 1 3 3 1-3 1-1 3-1-3-3-1 3-1Z"/>
+  </svg><span></span>`;
+  controls.append(title, instruments);
   container.append(root);
 
   styleRefs += 1;
@@ -311,7 +326,7 @@ export function mountView(container) {
   const announce = (text) => {
     const entry = document.createElement('p');
     entry.textContent = text;
-    live.append(entry);
+    live.replaceChildren(entry);
   };
 
   /**
@@ -453,6 +468,7 @@ export function mountView(container) {
     const { side, cell, dpr } = current;
     const vm = viewModel(lastState);
     const now = performance.now();
+    const reduced = reducedMotion();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     // Abyss water with the layered blue shelves under the slack row.
@@ -465,29 +481,33 @@ export function mountView(container) {
     }
     ctx.globalAlpha = 1;
 
-    // The broken teal surface slit and the hatch column's plumb line.
-    ctx.strokeStyle = TEAL;
-    ctx.lineWidth = 2;
-    ctx.setLineDash([12, 7]);
-    ctx.beginPath();
-    ctx.moveTo(0, cell / 2);
-    ctx.lineTo(side, cell / 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.globalAlpha = 0.4;
+    // Ice ends at the only open column.
+    ctx.fillStyle = SHELF;
+    ctx.fillRect(0, cell * .7, side, cell * .3);
+    ctx.fillStyle = TEAL;
+    ctx.fillRect(4 * cell, cell * .7, cell, cell * .3);
+    ctx.globalAlpha = .4;
+    ctx.lineWidth = 1;
     ctx.strokeStyle = BONE;
     ctx.setLineDash([2, 5]);
     ctx.beginPath();
-    ctx.moveTo(4.5 * cell, 0);
-    ctx.lineTo(4.5 * cell, side);
+    ctx.moveTo(side / 2, cell);
+    ctx.lineTo(side / 2, side);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
 
-    // Streamlines for the next pulse: upper band then deep band.
-    if (lastState.phase === 'wet' && vm.forecast !== null) {
-      drawStream(ctx, cell, side, 3.5 * cell, vm.forecast.upper);
-      drawStream(ctx, cell, side, 6.5 * cell, vm.forecast.deep);
+    // Preview the first shove on deck. Keep its ticks beside the arrow.
+    const flow = vm.forecast || (vm.phase === 'deck' && forecast(1, 0));
+    if (flow) {
+      drawStream(ctx, cell, side, 2.8 * cell, flow.upper);
+      drawStream(ctx, cell, side, 5.8 * cell, flow.deep);
+      ctx.strokeStyle = TEAL;
+      ctx.lineWidth = 1;
+      for (let i = 0; i < flow.inTicks; i++) {
+        const x = (flow.upper > 0 ? 8.25 : .75) * cell;
+        ctx.strokeRect(x, (2.48 + i * .24) * cell, cell * .14, cell * .14);
+      }
     }
 
     // The seven chambers: masked vacancies or blinking silhouettes.
@@ -504,18 +524,27 @@ export function mountView(container) {
         continue;
       }
       const kind = species(Number(cells[i][1]))[0];
-      ctx.globalAlpha = reducedMotion() ? 0.9 : 0.55 + 0.45 * (0.5 + 0.5 * Math.sin(now / 260 + i * 1.7));
+      ctx.globalAlpha = reduced ? 0.9 : 0.55 + 0.45 * (0.5 + 0.5 * Math.sin(now / 260 + i * 1.7));
       ctx.fillStyle = AMBER;
       silhouette(ctx, kind, cx, cy, cell);
       ctx.globalAlpha = 1;
+      if (vm.drain && vm.phase === 'wet') {
+        ctx.fillStyle = ROSE;
+        ctx.font = 'bold ' + Math.max(8, cell * .25) + 'px system-ui';
+        ctx.textAlign = 'center';
+        // Place the cost below animals immediately under a current arrow.
+        const labelY = cy + cell * ('36'.includes(cells[i][1]) ? .73 : -.34);
+        ctx.fillText('−3 AIR', Math.max(14, Math.min(side - 14, cx)), labelY);
+      }
     }
 
+    if (reduced) anim = null;
     const pos = animPosition(now);
     const px = (pos.x + 0.5) * cell;
     const py = (pos.y + 0.5) * cell;
 
     // Trails, bubbles and the glide path ride along only with motion.
-    if (!reducedMotion()) {
+    if (!reduced) {
       if (anim !== null) {
         ctx.globalAlpha = 0.3;
         ctx.strokeStyle = TEAL;
@@ -551,6 +580,39 @@ export function mountView(container) {
     ctx.beginPath();
     ctx.arc(px + hr * 0.9, py, hr * 0.28, 0, Math.PI * 2);
     ctx.fill();
+    // Carry the specimens in a glass tube. On return, light the drawer in the ice.
+    if (vm.n) {
+      const drawer = !!vm.receipt;
+      const unit = drawer ? cell * .7 : cell * .24;
+      const x = drawer ? cell * .22 : px + (pos.x > 7.8 ? -.59 : .36) * cell;
+      const y = drawer ? cell * .1 : py - cell * .4;
+      const w = drawer ? unit * Math.min(vm.n, 5) : unit;
+      const h = cell * .8;
+      ctx.fillStyle = SHELF;
+      ctx.fillRect(x, y, w, h);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = drawer ? AMBER : TEAL;
+      ctx.strokeRect(x, y, w, h);
+      let slot = 0;
+      cells.forEach((loc, i) => {
+        if (!(lastState.taken & (1 << i))) return;
+        ctx.fillStyle = AMBER;
+        if (drawer) {
+          const size = w / vm.n;
+          silhouette(ctx, species(+loc[1])[0], x + (slot + .5) * size, y + h / 2, size);
+        } else {
+          const size = h / Math.max(3, vm.n);
+          const center = y + h - (slot + .5) * size;
+          if (size >= 9) silhouette(ctx, species(+loc[1])[0], x + w / 2, center, size);
+          else ctx.fillRect(x, center - size * .35, w, size * .7);
+        }
+        slot++;
+      });
+      if (!drawer && vm.n >= 3) {
+        ctx.fillStyle = ROSE;
+        ctx.fillRect(x - 1, y, w + 2, 2);
+      }
+    }
   };
 
   /**
@@ -560,8 +622,9 @@ export function mountView(container) {
    * reduced motion snap. Repeated renders of one record stay quiet.
    * @param {import('./rules.js').State} state
    * @param {string} [stroke]
+   * @param {boolean} [paused]
    */
-  const render = (state, stroke) => {
+  const render = (state, stroke, paused = false) => {
     if (disposed) return;
     const vm = viewModel(state);
 
@@ -581,13 +644,13 @@ export function mountView(container) {
         pushed: m.pushed,
         start: performance.now(),
       };
-    } else if (typeof stroke === 'string') {
-      // A committed stroke that cannot glide snaps; a stroke-less render
-      // is the paint hook's repaint and keeps the glide in flight.
+    } else if (typeof stroke === 'string' || paused || state !== lastState) {
+      // Never carry a previous dive's glide through a reset or a freeze.
       anim = null;
     }
 
     // Announce fresh chambers once, and outcomes on their transition.
+    if (state.phase === 'deck') live.replaceChildren();
     if (state.taken === 0) announced = 0;
     const fresh = state.taken & ~announced;
     if (fresh !== 0) {
@@ -604,11 +667,12 @@ export function mountView(container) {
     lastPhase = state.phase;
     lastState = state;
 
+    title.lastChild.textContent = paused ? 'Paused' : vm.receipt ? 'Landed' : vm.forfeit ? 'Air lost' : 'Undertow';
     diveEl.textContent = `Dive ${state.dive} of 3`;
     bankEl.textContent = `Bank ${state.bank}`;
     cargoEl.textContent = `Cargo ${vm.cargo}`;
     remainingEl.textContent = `${vm.remaining} left`;
-    markerEl.textContent = vm.drain ? '−3 AIR' : '';
+    markerEl.textContent = vm.drain && vm.forecast ? '−3 AIR' : '';
     airEl.textContent = `Air ${state.air}`;
     const filled = Math.ceil((8 * state.air) / chart(state.dive)[0]);
     for (let i = 0; i < segments.length; i += 1) {
@@ -617,10 +681,12 @@ export function mountView(container) {
     pulseEl.textContent =
       vm.forecast === null
         ? ''
-        : `Pulse in ${vm.forecast.inTicks} · upper ${arrow(vm.forecast.upper)} · deep ${arrow(vm.forecast.deep)}`;
+        : `Pulse ${vm.forecast.inTicks} · upper ${arrow(vm.forecast.upper)} · deep ${arrow(vm.forecast.deep)}`;
     hatchEl.textContent = `MIN UP ${vm.minUp}${vm.warning ? ' · RETURN' : ''}`;
     hatchEl.classList.toggle('undertow-hatching', vm.warning);
-    resultEl.textContent = outcomeText(state, vm);
+    resultEl.textContent = vm.phase === 'deck'
+      ? 'Hold ↓ to dive. Bring lights back through the slit.'
+      : outcomeText(state, vm);
 
     draw();
   };
@@ -638,6 +704,7 @@ export function mountView(container) {
     if (lay === null) return;
     current = lay;
     root.classList.toggle('undertow-narrow', w < NARROW_WIDTH);
+    root.classList.toggle('undertow-tiny', w < 320);
     canvas.width = lay.width;
     canvas.height = lay.height;
     canvas.style.width = `${lay.side}px`;
@@ -659,5 +726,5 @@ export function mountView(container) {
     }
   };
 
-  return { pad, controls, render, resize, dispose };
+  return { pad, controls, render, draw, resize, dispose };
 }

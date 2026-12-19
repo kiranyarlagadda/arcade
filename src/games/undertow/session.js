@@ -22,7 +22,7 @@ const MAX_FRAME_MS = 100;
  * every discrete change, and the optional paint(elapsedMs) receives the
  * accumulator remainder on each wet frame.
  * @param {{ read: () => string, clear: () => void, publish: (previous: import('./rules.js').State, next: import('./rules.js').State, status: 'idle' | 'running' | 'paused' | 'results', stroke?: string) => void, paint?: (elapsedMs: number) => void }} handlers
- * @returns {{ getState: () => import('./rules.js').State, status: () => 'idle' | 'running' | 'paused' | 'results', pressDown: () => boolean, canSwim: () => boolean, pause: () => void, resume: () => void, togglePause: () => void, restart: () => void, dispose: () => void }}
+ * @returns {{ frozen: () => boolean, getState: () => import('./rules.js').State, status: () => 'idle' | 'running' | 'paused' | 'results', pressDown: () => boolean, canSwim: () => boolean, pause: () => void, resume: () => void, togglePause: () => void, restart: () => void, dispose: () => void }}
  */
 export function createSession({ read, clear, publish, paint }) {
   /** @type {import('./rules.js').State} */
@@ -140,6 +140,7 @@ export function createSession({ read, clear, publish, paint }) {
     if (disposed || suspended) return;
     const before = status();
     suspended = true;
+    generation++;
     cancelFrame();
     clear();
     const after = status();
@@ -151,7 +152,7 @@ export function createSession({ read, clear, publish, paint }) {
    * flag is clear too, and the clock is seeded the moment it does.
    */
   const resume = () => {
-    if (disposed) return;
+    if (disposed || !suspended) return;
     const before = status();
     suspended = false;
     const after = status();
@@ -166,8 +167,10 @@ export function createSession({ read, clear, publish, paint }) {
   const togglePause = () => {
     if (disposed) return;
     const before = status();
+    if (state.phase !== 'wet') return;
     manual = !manual;
     if (manual) {
+      generation++;
       cancelFrame();
       clear();
     }
@@ -203,6 +206,7 @@ export function createSession({ read, clear, publish, paint }) {
 
   return {
     getState: () => state,
+    frozen: () => suspended || manual,
     status,
     pressDown,
     canSwim,

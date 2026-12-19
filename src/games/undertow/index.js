@@ -35,9 +35,8 @@ let fallbackBest = 0;
 const CONTROLS_CSS = `
 .undertow-actions {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  margin-top: 10px;
 }
 .undertow-control {
   font: inherit;
@@ -46,8 +45,9 @@ const CONTROLS_CSS = `
   background: #102940;
   border: 2px solid #5eead4;
   border-radius: 8px;
-  padding: 6px 12px;
-  min-height: 32px;
+  padding: 0 6px;
+  min-height: 44px;
+  min-width: 44px;
   cursor: pointer;
 }
 .undertow-control:active {
@@ -84,6 +84,7 @@ export function create({ container, params, element }) {
   let soundOn = params.sound === true;
   let lastStatus = null;
   let resultSent = false;
+  let frozen = false;
 
   /**
    * Reads the guarded best record, falling back to memory when the host
@@ -92,8 +93,8 @@ export function create({ container, params, element }) {
    */
   const readBest = () => {
     try {
-      const stored = Number.parseInt(globalThis.localStorage.getItem(BEST_KEY) ?? '', 10);
-      return Number.isFinite(stored) && stored > 0 ? stored : 0;
+      const stored = Number(globalThis.localStorage.getItem(BEST_KEY));
+      return Number.isFinite(stored) ? Math.max(fallbackBest, stored) : fallbackBest;
     } catch {
       return fallbackBest;
     }
@@ -153,15 +154,26 @@ export function create({ container, params, element }) {
    */
   const applySound = (on) => {
     soundOn = on;
-    audio.setEnabled(on);
+    audio.setEnabled(on && !frozen);
     reflectSound();
   };
 
   /** Toggles the sound and unlocks from the same enabling gesture. */
   const toggleSound = () => {
+    if (frozen) return;
     const next = !soundOn;
     applySound(next);
     if (next) audio.unlock();
+  };
+
+  // Host suspension can also interrupt a bank cue on the idle receipt.
+  const syncFreeze = () => {
+    if (disposed || frozen === session.frozen()) return;
+    frozen = session.frozen();
+    if (frozen) audio.stop();
+    audio.setEnabled(soundOn && !frozen);
+    speaker.disabled = replay.disabled = frozen;
+    for (const key of view.pad.children) key.disabled = frozen;
   };
 
   /**
@@ -177,7 +189,8 @@ export function create({ container, params, element }) {
    */
   const publish = (before, after, status, stroke) => {
     if (disposed) return;
-    view.render(after, stroke);
+    syncFreeze();
+    view.render(after, stroke, status === 'paused');
     audio.transition(before, after);
     replay.hidden = !(after.phase === 'lost' || after.phase === 'complete');
     if (status !== lastStatus) {
@@ -185,7 +198,6 @@ export function create({ container, params, element }) {
       element.dispatchEvent(
         new CustomEvent('game-state', { detail: { state: status }, bubbles: true, composed: true }),
       );
-      if (status === 'paused') audio.stop();
     }
     if (status === 'results' && !resultSent) {
       resultSent = true;
@@ -217,7 +229,7 @@ export function create({ container, params, element }) {
     clear: () => input.clear(),
     publish,
     paint: () => {
-      if (!disposed) view.render(session.getState());
+      if (!disposed) view.draw();
     },
   });
 
@@ -256,7 +268,7 @@ export function create({ container, params, element }) {
    * @param {KeyboardEvent} event
    */
   const onKey = (event) => {
-    if (disposed || event.repeat) return;
+    if (disposed || event.repeat || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
     if (event.target instanceof Element && event.target.closest('button')) return;
     if (event.code === 'KeyP' || event.code === 'Pause') {
       session.togglePause();
@@ -264,7 +276,7 @@ export function create({ container, params, element }) {
       toggleSound();
     } else if (event.code === 'Enter' || event.code === 'NumpadEnter') {
       const { phase } = session.getState();
-      if (phase === 'lost' || phase === 'complete') restart();
+      if (!frozen && (phase === 'lost' || phase === 'complete')) restart();
     }
   };
   element.addEventListener('keydown', onKey);
@@ -310,6 +322,7 @@ export function create({ container, params, element }) {
 
   // The mount announces itself idle before any control can act; only
   // later status changes publish again.
+  view.render(session.getState());
   lastStatus = 'idle';
   element.dispatchEvent(
     new CustomEvent('game-state', { detail: { state: 'idle' }, bubbles: true, composed: true }),
@@ -317,8 +330,8 @@ export function create({ container, params, element }) {
 
   return {
     resize: fit,
-    pause: () => session.pause(),
-    resume: () => session.resume(),
+    pause() { session.pause(); syncFreeze(); },
+    resume() { session.resume(); syncFreeze(); },
     restart,
     setParams: (next) => {
       if (disposed) return;
