@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ROUTE, offset, route } from '../src/games/apogee/rules.js';
+import { ROUTE, inside, offset, point, route, targets } from '../src/games/apogee/rules.js';
 
 describe('apogee rules', () => {
   it('wraps the second pass and preserves signed route normals', () => {
@@ -35,5 +35,50 @@ describe('apogee rules', () => {
 
     // The route table is immutable.
     expect(Object.isFrozen(ROUTE)).toBe(true);
+  });
+});
+
+describe('apogee analytic flight', () => {
+  it('keeps the signed bow fixed through partial and sideways flights', () => {
+    // Row 0 (West AB) launched dead centre: k = 0 sampled across the flight.
+    const centre = [
+      [0, 200, 100],
+      [15, 280, 133.75],
+      [30, 360, 160],
+      [60, 520, 100],
+    ];
+    for (const [f, x, y] of centre) {
+      const p = point(0, 0, f);
+      expect(p.x).toBeCloseTo(x, 6);
+      expect(p.y).toBeCloseTo(y, 6);
+    }
+
+    // Row 0 launched a quarter period late: only the arm and tangent rotate
+    // with k, while the signed bow keeps bending toward the original normal.
+    const sideways = [
+      [15, 240, 253.75],
+      [30, 240, 360],
+    ];
+    for (const [f, x, y] of sideways) {
+      const p = point(0, 90, f);
+      expect(p.x).toBeCloseTo(x, 6);
+      expect(p.y).toBeCloseTo(y, 6);
+    }
+
+    // Row 1 (West BC) gate points.
+    const row1 = targets(1);
+    expect(row1.parcel.x).toBeCloseTo(600, 6);
+    expect(row1.parcel.y).toBeCloseTo(240, 6);
+    expect(row1.chute.x).toBeCloseTo(560, 6);
+    expect(row1.chute.y).toBeCloseTo(340, 6);
+
+    // Row 4 (Return AB) flight midpoint at k = 0.
+    const mid = point(4, 0, 30);
+    expect(mid.x).toBeCloseTo(360, 6);
+    expect(mid.y).toBeCloseTo(40, 6);
+
+    // Inclusive squared-distance containment at the origin, radius 5.
+    expect(inside({ x: 3, y: 4 }, { x: 0, y: 0 }, 5)).toBe(true);
+    expect(inside({ x: 3, y: 4.000001 }, { x: 0, y: 0 }, 5)).toBe(false);
   });
 });

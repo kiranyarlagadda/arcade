@@ -46,7 +46,7 @@ const clean = (value) => (value === 0 ? 0 : value);
  * @param {number} y
  * @returns {Point}
  */
-const point = (x, y) => Object.freeze({ x: clean(x), y: clean(y) });
+const makePoint = (x, y) => Object.freeze({ x: clean(x), y: clean(y) });
 
 /**
  * @param {number} leg zero-based leg index
@@ -59,8 +59,8 @@ function buildLeg(leg) {
   const dx = T.x - S.x;
   const dy = T.y - S.y;
   const L = Math.hypot(dx, dy);
-  const E = point(dx / L, dy / L);
-  const N = point(-E.y, E.x);
+  const E = makePoint(dx / L, dy / L);
+  const N = makePoint(-E.y, E.x);
   return Object.freeze({
     S,
     T,
@@ -99,4 +99,57 @@ export function route(leg) {
 export function offset(age, P) {
   const z = age - P / 4 + P / 2;
   return ((z % P) + P) % P - P / 2;
+}
+
+/**
+ * Gate points for a leg: the parcel saddle at the crest of the bow and the
+ * mail chute parked one arm-radius past the destination station.
+ * @param {number} row zero-based leg index, 0 to 11
+ * @returns {{parcel: Point, chute: Point}}
+ */
+export function targets(row) {
+  const { S, T, N, H } = route(row);
+  return {
+    parcel: makePoint((S.x + T.x) / 2 + (H - 40) * N.x, (S.y + T.y) / 2 + (H - 40) * N.y),
+    chute: makePoint(T.x - 40 * N.x, T.y - 40 * N.y),
+  };
+}
+
+/**
+ * Analytic flight position for a launch frozen at signed error k. Only the
+ * arm and tangent rotate with the orbit error; the signed bow keeps bending
+ * toward the leg's original normal, so the bow never spins with the launch.
+ * @param {number} row zero-based leg index, 0 to 11
+ * @param {number} k frozen signed orbit error in ticks
+ * @param {number} f flight tick, 0 to 60 inclusive
+ * @returns {Point}
+ */
+export function point(row, k, f) {
+  const { S, E, N, L, P, H } = route(row);
+  const theta = (2 * Math.PI * k) / P;
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+  const ex = E.x * cos - E.y * sin;
+  const ey = E.x * sin + E.y * cos;
+  const nx = N.x * cos - N.y * sin;
+  const ny = N.x * sin + N.y * cos;
+  const u = f / 60;
+  const bow = 16 * H * u * u * (1 - u) * (1 - u);
+  return makePoint(
+    S.x - 40 * nx + L * u * ex + bow * N.x,
+    S.y - 40 * ny + L * u * ey + bow * N.y,
+  );
+}
+
+/**
+ * Inclusive containment with 1e-8 slack on the squared distance.
+ * @param {Point} p candidate centre
+ * @param {Point} center ring centre
+ * @param {number} radius ring radius
+ * @returns {boolean} true when p is inside or on the ring
+ */
+export function inside(p, center, radius) {
+  const dx = p.x - center.x;
+  const dy = p.y - center.y;
+  return dx * dx + dy * dy <= radius * radius + 1e-8;
 }
