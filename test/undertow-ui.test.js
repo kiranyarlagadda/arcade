@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { bindInput } from '../src/games/undertow/input.js';
+import { layout, mountView, viewModel } from '../src/games/undertow/render.js';
 import { createSession } from '../src/games/undertow/session.js';
 
 it('UNDERTOW-07 transfers the launch hold and restores older directions', () => {
@@ -146,6 +147,104 @@ it('UNDERTOW-07 transfers the launch hold and restores older directions', () => 
   key('keydown', 'ArrowDown');
   expect(actions.pressDown).toHaveBeenCalledTimes(2);
   expect(pad.querySelectorAll('button').length).toBe(0);
+});
+
+it('UNDERTOW-09 forecasts the next reversal and inclusive return warning', () => {
+  // The narrow layout at 320x213 with a device pixel ratio of 3: the
+  // chart square takes the 162 px side, an 18 px cell and, with the
+  // ratio capped at 2, a 324x324 backing store.
+  const lay = layout(320, 213, 3);
+  expect(lay.side).toBe(162);
+  expect(lay.cell).toBe(18);
+  expect(lay.width).toBe(324);
+  expect(lay.height).toBe(324);
+
+  // A frozen Glass snapshot six strokes into dive one: cell 46 with
+  // 42, 53 and 46 held, six strokes completed and air 23.
+  const sixDown = Object.freeze({
+    phase: 'wet',
+    dive: 1,
+    x: 4,
+    y: 6,
+    tick: 6,
+    air: 23,
+    taken: 7,
+    bank: 0,
+    landed: 0,
+    returns: 0,
+    lastAward: 0,
+  });
+
+  const seen = viewModel(sixDown);
+  expect(seen.cargo).toBe(200);
+  expect(seen.remaining).toBe(4);
+  expect(seen.minUp).toBe(6);
+  expect(seen.forecast).toEqual({ inTicks: 3, upper: -1, deep: 1 });
+  expect(seen.warning).toBe(false);
+  expect(seen.drain).toBe(true);
+
+  // The return warning is inclusive: air 10 against MIN UP 6 warns,
+  // air 11 clears it.
+  expect(viewModel({ ...sixDown, air: 10 }).warning).toBe(true);
+  expect(viewModel({ ...sixDown, air: 11 }).warning).toBe(false);
+
+  // A stand-in 2d context so the canvas spy records the paint without
+  // a real canvas backend.
+  const ctx = new Proxy(
+    {},
+    {
+      get(target, prop) {
+        if (typeof prop !== 'string') return undefined;
+        if (!(prop in target)) target[prop] = () => {};
+        return target[prop];
+      },
+      set(target, prop, value) {
+        target[prop] = value;
+        return true;
+      },
+    },
+  );
+  const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
+
+  const container = document.createElement('div');
+  document.body.append(container);
+  try {
+    const view = mountView(container);
+    view.resize(320, 213, 3);
+
+    // The square canvas backs at twice the 162 px side under the
+    // capped DPR.
+    const canvas = container.querySelector('canvas');
+    expect(canvas.width).toBe(324);
+    expect(canvas.height).toBe(324);
+
+    // Rendering the same record twice announces the catch exactly once.
+    view.render(sixDown);
+    view.render(sixDown);
+    const live = container.querySelector('.undertow-live');
+    expect(live.children.length).toBe(1);
+    expect(live.children[0].textContent).toBe('Caught 42, 53, 46');
+
+    // The instruments read the snapshot: cargo 200, four animals
+    // left, the pressurize marker from two chambers held and MIN UP 6
+    // with no return warning.
+    expect(container.querySelector('.undertow-cargo').textContent).toBe('Cargo 200');
+    expect(container.querySelector('.undertow-remaining').textContent).toBe('4 left');
+    expect(container.querySelector('.undertow-marker').textContent).toBe('−3 AIR');
+    expect(container.querySelector('.undertow-hatch').textContent).toBe('MIN UP 6');
+
+    // Air 10 hatches the gauge with RETURN; air 11 clears it.
+    view.render({ ...sixDown, air: 10 });
+    expect(container.querySelector('.undertow-hatch').textContent).toBe('MIN UP 6 · RETURN');
+    view.render({ ...sixDown, air: 11 });
+    expect(container.querySelector('.undertow-hatch').textContent).toBe('MIN UP 6');
+
+    view.dispose();
+    expect(container.querySelector('.undertow-view')).toBe(null);
+  } finally {
+    contextSpy.mockRestore();
+    container.remove();
+  }
 });
 
 it('UNDERTOW-08 preserves partial beats through overlapping pauses', () => {
