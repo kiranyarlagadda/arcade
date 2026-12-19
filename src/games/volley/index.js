@@ -14,7 +14,7 @@
 // Each tick samples the adapter, commits the stepped state, consumes the
 // effects the rules ordered as sound and announcements, and only then
 // transitions. A transition to a new phase dispatches one bubbling composed
-// game-state carrying the state alone — with the phase projected to paused
+// game-state carrying only the phase string. The host sees paused
 // while either pause reason stands; the first arrival at results spends the
 // single game-result of the match, and redrawing the terminal frame never
 // spends it twice. The shared sound module is a live preference: the sound
@@ -344,7 +344,7 @@ export function create({ container, params = {}, element } = {}) {
     const before = state;
     pauseButton.textContent = manualBlocked ? 'Resume' : 'Pause';
     pauseButton.setAttribute('aria-pressed', String(manualBlocked));
-    emit('game-state', { state: next === 'paused' ? { ...state, phase: 'paused' } : state ?? idle });
+    emit('game-state', { state: next });
     if (!disposed && state === before && next === 'results') {
       finish();
     }

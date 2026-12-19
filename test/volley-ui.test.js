@@ -597,7 +597,7 @@ describe('volley match controller', () => {
   it('paints an idle opening on mount, resize and reset with one control set', () => {
     const host = mount();
     const phases = [];
-    host.addEventListener('game-state', e => phases.push(e.detail.state?.phase));
+    host.addEventListener('game-state', e => phases.push(e.detail.state));
     const game = create({ container: host });
     try {
       const { draw } = createView.mock.results.at(-1).value;
@@ -614,6 +614,40 @@ describe('volley match controller', () => {
       expect(draw.mock.calls.at(-1)[0]).toMatchObject({ phase: 'idle', params: { target: 11 } });
     } finally {
       game.dispose();
+    }
+  });
+
+  it('reports only phase strings to the cabinet through pause, resume and results', () => {
+    const parent = mount();
+    const host = document.createElement('div');
+    parent.append(host);
+    const events = [];
+    parent.addEventListener('game-state', event => events.push(event));
+    let frame;
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      frame = callback;
+      return 1;
+    });
+    const game = create({ container: host, params: { mode: 'local', target: 5 } });
+    try {
+      game.restart();
+      game.pause();
+      game.resume();
+      // Five unassisted points, each with 60 countdown and 40 flight ticks.
+      for (let ms = 0; ms <= 8400; ms += 100) frame(ms);
+      const phases = events.map(event => event.detail.state);
+      expect(phases).toEqual([
+        'idle', 'countdown', 'paused',
+        ...Array(5).fill(['countdown', 'running']).flat(),
+        'results',
+      ]);
+      for (const event of events) {
+        expect(event.composed).toBe(true);
+        expect(event.detail).toEqual({ state: expect.any(String) });
+      }
+    } finally {
+      game.dispose();
+      raf.mockRestore();
     }
   });
 
@@ -705,7 +739,7 @@ describe('volley match controller', () => {
       // same factory.
       expect(queued).toHaveLength(0);
       expect(newMatchSpy.mock.calls.length).toBe(callsBefore);
-      expect(states.shift().state.phase).toBe('idle');
+      expect(states.shift().state).toBe('idle');
       drawSpy.mockClear();
 
       // --- serve local at target 5 from idle
@@ -724,7 +758,7 @@ describe('volley match controller', () => {
       expect(drawSpy).not.toHaveBeenCalled();
       pump(1000);
       expect(drawSpy.mock.calls.at(-1)[0].countdown).toBe(54);
-      expect(states).toEqual([{ state: expect.objectContaining({ phase: 'countdown' }) }]);
+      expect(states).toEqual([{ state: 'countdown' }]);
 
       // --- Space is ignored while the match is live: three more ticks, no
       // second match and no second transition
@@ -759,7 +793,7 @@ describe('volley match controller', () => {
       pump(3020);
 
       // --- the graze past thirty-eight ends the match at four five
-      expect(states.at(-1)).toEqual({ state: expect.objectContaining({ phase: 'results' }) });
+      expect(states.at(-1)).toEqual({ state: 'results' });
       expect(results).toEqual([{
         name: 'volley',
         mode: 'local',
@@ -793,7 +827,7 @@ describe('volley match controller', () => {
       pump(5000);
       pump(5020);
       expect(drawSpy.mock.calls.at(-1)[0].countdown).toBe(59);
-      expect(states.map((entry) => entry.state.phase)).toEqual(['countdown', 'running', 'results', 'countdown']);
+      expect(states.map((entry) => entry.state)).toEqual(['countdown', 'running', 'results', 'countdown']);
       expect(results).toHaveLength(1);
     } finally {
       game.dispose();
@@ -918,7 +952,7 @@ describe('volley match controller', () => {
         ['play', 'left'],
         ['play', 'spend'],
       ]);
-      expect(states.map((entry) => entry.state.phase)).toEqual(['idle', 'countdown', 'running']);
+      expect(states.map((entry) => entry.state)).toEqual(['idle', 'countdown', 'running']);
 
       // --- the real bank cue projects to the gate's note table
       expect(score('volley', 'bank').map((note) => [note.hz, note.delay, note.ms]))
@@ -934,7 +968,7 @@ describe('volley match controller', () => {
       expect(log).toHaveLength(afterOpening + 1);
       expect(log.filter((entry) => entry[0] === 'setEnabled')).toHaveLength(2);
       expect(soundButton.closest('[data-sound]').dataset.sound).toBe('false');
-      expect(states.map((entry) => entry.state.phase)).toEqual(['idle', 'countdown', 'running']);
+      expect(states.map((entry) => entry.state)).toEqual(['idle', 'countdown', 'running']);
       expect([drawSpy.mock.calls.at(-1)[0].phase, drawSpy.mock.calls.at(-1)[0].rally])
         .toEqual(['running', 3]);
 
@@ -950,7 +984,7 @@ describe('volley match controller', () => {
       const beforeReset = log.length;
       game.setParams({ target: 5 });
       expect(log.slice(beforeReset)).toEqual([['setEnabled', false], 'stop']);
-      expect(states.at(-1).state.phase).toBe('idle');
+      expect(states.at(-1).state).toBe('idle');
       game.dispose();
 
       // --- a separate unassisted opening loses the point and nothing else
@@ -1038,10 +1072,8 @@ describe('volley host entry', () => {
     host.querySelector('[data-action=sound]').click();
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(host.getAttribute('sound')).toBe('true');
-    expect(states).toHaveLength(1);
-    expect(states[0]).toMatchObject({
-      phase: 'countdown', params: { mode: 'local', level: 'hard', target: 11 },
-    });
+    expect(states).toEqual(['countdown']);
+    expect(newMatchSpy).toHaveBeenLastCalledWith({ mode: 'local', level: 'hard', target: 11 });
     host.remove();
   });
 
@@ -1096,10 +1128,12 @@ describe('volley host entry', () => {
     element.setAttribute('target', '11');
     await flush();
 
-    expect(states.shift().state.phase).toBe('idle');
+    expect(states.shift().state).toBe('idle');
     expect(states).toHaveLength(2);
-    expect(states[0].state.phase).toBe('countdown');
-    expect(states[1].state).toMatchObject({ phase: 'idle', params: { target: 11 } });
+    expect(states[0].state).toBe('countdown');
+    expect(states[1]).toEqual({ state: 'idle' });
+    const { draw } = createView.mock.results.at(-1).value;
+    expect(draw.mock.calls.at(-1)[0]).toMatchObject({ phase: 'idle', params: { target: 11 } });
     expect(root.dataset.target).toBe('11');
     expect(root.dataset.sound).toBe('false');
 
@@ -1112,7 +1146,7 @@ describe('volley host entry', () => {
     // --- removal mid-countdown disposes the mount: no owned canvas remains
     element.querySelector('[data-action="serve"]').click();
     expect(states).toHaveLength(3);
-    expect(states[2].state.phase).toBe('countdown');
+    expect(states[2].state).toBe('countdown');
     element.remove();
     expect(element.querySelectorAll('canvas')).toHaveLength(0);
   });

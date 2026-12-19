@@ -211,8 +211,8 @@ describe('volley disposal', () => {
       element.dispatchEvent(key('keydown', 'p'));
       game.pause();
       game.resume();
-      expect([states.at(-1).state.phase, queued.length, captured.size]).toEqual(['paused', 0, 0]);
-      expect(states.at(-1).state.countdown).toBe(57);
+      expect([states.at(-1).state, queued.length, captured.size]).toEqual(['paused', 0, 0]);
+      expect(drawSpy.mock.calls.at(-1)[0].countdown).toBe(57);
 
       // --- press P again: with both flags clear the next callback only
       // anchors, and the one after it lands three more ticks at countdown 54
