@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  ROWS, TEMPOS, advance, attempt, begin, calibrate, judge, phaseAt, summarize, totals,
+  ROWS, TEMPOS, advance, attempt, begin, calibrate, judge, phaseAt, recover, step, summarize, totals,
 } from '../src/games/echo/rules.js';
 
 describe('echo rules', () => {
@@ -325,5 +325,73 @@ describe('echo rules', () => {
       perfect: 40, good: 0, wrong: 0, missed: 0, extras: 0,
       score: 4800, apples: 8, crown: true,
     });
+  });
+
+  it('ECHO-06 replays only the interrupted work', () => {
+    // An independent interrupted copy: grove, row one at origin 0,
+    // A7200 recorded, last successful frame 11900. The factory hands
+    // every branch its own fresh snapshot; nothing is shared.
+    const interrupted = () => attempt(begin('grove', 0, 0), 'A', 7200, 7200);
+
+    // A gap of exactly 250 ms is not an interruption: advancing to
+    // 12150 lands inside review and commits row one for 100 with the
+    // two untouched notes missed, reporting no replay.
+    const kept = step(interrupted(), 11900, 12150);
+    expect(kept.replayed).toBe(false);
+    expect(kept.state.phase).toBe('review');
+    expect(kept.state.records).toHaveLength(1);
+    expect(kept.state.records[0].score).toBe(100);
+    expect(kept.state.records[0].missed).toBe(2);
+
+    // One millisecond further is an interruption: the uncommitted row
+    // loses its attempt, starts count at 12151 and keeps no record.
+    const replayed = step(interrupted(), 11900, 12151);
+    expect(replayed.replayed).toBe(true);
+    expect(replayed.state.phase).toBe('count');
+    expect(replayed.state.origin).toBe(12151);
+    expect(replayed.state.attempts).toHaveLength(0);
+    expect(replayed.state.records).toHaveLength(0);
+
+    // The committed copy recovers at 30000: review keeps both strips,
+    // the origin rewinds to 18000 so the two review pulses replay, and
+    // the committed 100 stands.
+    const reviewed = recover(kept.state, 30000);
+    expect(reviewed.origin).toBe(18000);
+    expect(reviewed.phase).toBe('review');
+    expect(reviewed.attempts).toEqual([['A', 7200]]);
+    expect(reviewed.records[0].score).toBe(100);
+
+    // Two normal frames across the pulse-22 boundary: one millisecond
+    // before the roll the review still stands; at the roll round one
+    // counts in with the single record intact.
+    const near = step(reviewed, 31198, 31199);
+    expect(near.replayed).toBe(false);
+    expect(near.state.phase).toBe('review');
+    const rolled = step(near.state, 31199, 31200);
+    expect(rolled.replayed).toBe(false);
+    expect(rolled.state.phase).toBe('count');
+    expect(rolled.state.round).toBe(1);
+    expect(rolled.state.records).toHaveLength(1);
+
+    // Active calibration carries its origin and raw sample times;
+    // recovery clears the samples and restarts the origin at the
+    // resume instant.
+    const calibrating = {
+      mode: 'grove',
+      offset: 0,
+      round: 0,
+      phase: 'calibrating',
+      origin: 0,
+      times: [1200, 1800],
+      attempts: [],
+      records: [],
+      stats: {
+        perfect: 0, good: 0, wrong: 0, missed: 0, extras: 0,
+        score: 0, apples: 0, crown: false,
+      },
+    };
+    const resumed = recover(calibrating, 4000);
+    expect(resumed.origin).toBe(4000);
+    expect(resumed.times).toEqual([]);
   });
 });

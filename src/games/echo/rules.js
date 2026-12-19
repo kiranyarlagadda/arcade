@@ -1,8 +1,9 @@
 /**
  * Echo Orchard pure rules: the fixed call rows, tempo constants, the
  * round-phase partition, the calibration estimator, attempt ownership,
- * harvest arithmetic and the begin/advance/attempt run progression.
- * No clocks, DOM, storage or randomness live here.
+ * harvest arithmetic, the begin/advance/attempt run progression and
+ * the recover/step interruption policy. No clocks, DOM, storage or
+ * randomness live here.
  *
  * @module games/echo/rules
  */
@@ -216,10 +217,16 @@ export function totals(records) {
  * @property {'grove'|'dusk'} mode Tempo preset in force.
  * @property {number} offset Calibration offset in integer ms.
  * @property {number} origin Absolute milliseconds where the current
- *   round began; fractional part retained as seeded.
+ *   round, or the active calibration, began; fractional part retained
+ *   as seeded.
  * @property {number} round Zero-based round index.
- * @property {'count'|'call'|'ready'|'answer'|'review'|'results'} phase
+ * @property {'count'|'call'|'ready'|'answer'|'review'|'results'|'calibrating'} phase
+ *   Phase at the last transition; 'calibrating' stands in for the run
+ *   phases while an active calibration is live.
  * @property {readonly (readonly [string, number])[]} attempts
+ * @property {readonly number[]=} times Raw calibration sample
+ *   milliseconds in dispatch order, present only while the phase is
+ *   'calibrating'.
  * @property {readonly object[]} records One summarize result per
  *   committed round.
  * @property {{perfect:number,good:number,wrong:number,missed:number,
@@ -427,4 +434,68 @@ export function attempt(s, key, eventTime, now) {
       Math.round(now - t.origin),
     ),
   };
+}
+
+/**
+ * Recover one snapshot after an interruption, resuming at `now` from
+ * the last observed state and never from the last input. An
+ * uncommitted row ('count', 'call', 'ready' or 'answer') loses its
+ * attempts and starts count at `now`. A committed 'review' retains
+ * both strips and rewinds the origin to now − 20P so its two pulses
+ * replay without rescoring. Active calibration clears its samples and
+ * resets its origin to `now`. Results and every other phase stay put,
+ * and the calibration estimator is left untouched. Pure: no
+ * mutation, and `now` is the only clock value read.
+ *
+ * @param {RunSnapshot} s Current snapshot.
+ * @param {number} now Monotonic absolute milliseconds at resume.
+ * @returns {RunSnapshot} The recovered snapshot.
+ */
+export function recover(s, now) {
+  if (s.phase === 'calibrating') {
+    return { ...s, origin: now, times: [] };
+  }
+  if (
+    s.phase === 'count'
+    || s.phase === 'call'
+    || s.phase === 'ready'
+    || s.phase === 'answer'
+  ) {
+    return {
+      ...s,
+      phase: 'count',
+      origin: now,
+      attempts: [],
+      stats: runStats(s.mode, s.offset, s.round, s.records, [], 0),
+    };
+  }
+  if (s.phase === 'review') {
+    return { ...s, origin: now - 20 * TEMPOS[s.mode].P };
+  }
+  return s;
+}
+
+/**
+ * Advance one snapshot through one dispatch frame. The interruption
+ * gap is measured against the last successful frame or, on a fresh
+ * start with no frame yet, the origin, and never against the last
+ * input, so a quiet player is never mistaken for a stall. Within
+ * 250 ms the snapshot advances normally and reports no replay; past
+ * it the interrupted work is recovered at `now` through recover and
+ * reported as replayed. An explicit resume calls recover itself,
+ * regardless of any gap.
+ *
+ * @param {RunSnapshot} s Current snapshot.
+ * @param {number} lastFrame Monotonic absolute milliseconds of the
+ *   last successful frame, or nullish on a fresh start.
+ * @param {number} now Monotonic absolute milliseconds of this frame.
+ * @returns {{state: RunSnapshot, replayed: boolean}} The advanced or
+ *   recovered snapshot, and whether interrupted work replayed.
+ */
+export function step(s, lastFrame, now) {
+  const since = lastFrame ?? s.origin;
+  if (now - since > 250) {
+    return { state: recover(s, now), replayed: true };
+  }
+  return { state: advance(s, now), replayed: false };
 }
