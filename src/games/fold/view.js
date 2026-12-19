@@ -180,6 +180,11 @@ function buildBoat(ink) {
     svgEl('path', { class: 'fold-stampmark', d: 'M 11 -18 L 20 -11 M 20 -18 L 11 -11' }),
   );
   node.appendChild(stamp);
+  if (ink === 'solid') {
+    node.appendChild(svgEl('path', {
+      class: 'fold-bead', d: 'M-24 26 Q-36 41 -24 43 Q-12 41 -24 26', fill: 'var(--fold-vermilion)',
+    }));
+  }
   return { node, stamp };
 }
 
@@ -213,20 +218,26 @@ const CSS = `
   --fold-wash: #A7DCD2;
   --fold-vermilion: #BE392A;
   --fold-gold: #EDB748;
-  display: flex;
-  flex-wrap: wrap;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 3 / 2;
+  container-type: size;
+  display: grid;
+  grid-template-columns: minmax(0, 540px) minmax(0, min(300px, 39%));
+  grid-template-rows: minmax(0, 1fr);
   justify-content: center;
-  align-items: stretch;
-  gap: 24px;
-  padding: 12px;
+  align-items: center;
+  gap: 2%;
+  padding: min(1.33%, 12px);
   background: var(--fold-cream);
   color: var(--fold-petrol);
   font-family: ui-sans-serif, system-ui, 'Segoe UI', sans-serif;
   font-variant-numeric: tabular-nums;
-  overflow-y: auto;
+  overflow: hidden;
 }
 .fold-root *, .fold-root *::before, .fold-root *::after { box-sizing: border-box; }
-.fold-root .fold-chart { width: 540px; height: 540px; max-width: 100%; flex: 0 1 540px; }
+.fold-root .fold-chart { width: min(100%, 100cqh); height: auto; aspect-ratio: 1; justify-self: center; }
 .fold-root .fold-sheet { fill: var(--fold-cream); stroke: var(--fold-petrol); stroke-width: 2.5; }
 .fold-root .fold-gridline { stroke: var(--fold-petrol); stroke-width: 1.5; opacity: 0.28; }
 .fold-root .fold-coord { fill: var(--fold-petrol); opacity: 0.65; font-size: 22px; }
@@ -253,8 +264,10 @@ const CSS = `
 .fold-root .fold-boat-ghost .fold-stampface { fill: none; stroke: var(--fold-vermilion); stroke-width: 2.5; stroke-dasharray: 4 3; }
 .fold-root .fold-boat-solid .fold-stampmark { stroke: var(--fold-cream); stroke-width: 2; fill: none; }
 .fold-root .fold-boat-ghost .fold-stampmark { stroke: var(--fold-vermilion); stroke-width: 2; stroke-dasharray: 3 3; fill: none; }
-.fold-root .fold-leaf > rect { fill: var(--fold-cream); stroke: var(--fold-petrol); stroke-width: 2; stroke-dasharray: 6 5; opacity: 0.92; }
-.fold-root .fold-panel { width: 300px; max-width: 100%; align-self: center; display: flex; flex-direction: column; gap: 12px; }
+.fold-root .fold-panel { min-width: 0; max-height: 100%; overflow: auto; display: grid; gap: 12px; padding: 5px; }
+.fold-root .fold-ticket-hole { margin-left: auto; flex: none; width: 16px; height: 16px; border-radius: 50%; background: var(--fold-petrol); box-shadow: inset 0 3px #0004, 0 2px white; }
+.fold-root .fold-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: space-between; }
+.fold-root .fold-announcement { position: absolute; width: 1px; height: 1px; clip-path: inset(100%); overflow: hidden; }
 .fold-root .fold-head { display: flex; align-items: center; gap: 10px; }
 .fold-root .fold-icon { flex: 0 0 auto; }
 .fold-root .fold-icon-hull, .fold-root .fold-icon-body { fill: var(--fold-cream); stroke: var(--fold-petrol); stroke-width: 1.4; }
@@ -270,7 +283,7 @@ const CSS = `
 .fold-root .fold-status { margin: 0; min-height: 44px; font-size: 16px; line-height: 1.35; }
 .fold-root .fold-chooser { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .fold-root .fold-selectwrap { display: flex; flex-direction: column; gap: 4px; flex: 1 1 100%; font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; }
-.fold-root button, .fold-root select { min-height: 44px; border: 2px solid var(--fold-petrol); border-radius: 10px; background: var(--fold-cream); color: var(--fold-petrol); font: inherit; font-weight: 600; padding: 8px 14px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.fold-root button, .fold-root select { min-width: 44px; min-height: 44px; border: 2px solid var(--fold-petrol); border-radius: 10px; background: var(--fold-cream); color: var(--fold-petrol); font: inherit; font-weight: 600; padding: 8px 14px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .fold-root button:disabled, .fold-root select:disabled { opacity: 0.45; cursor: default; }
 .fold-root .fold-crease-on { background: var(--fold-wash); }
 .fold-root .fold-fold { flex: 1 1 auto; background: var(--fold-vermilion); border-color: var(--fold-vermilion); color: var(--fold-cream); }
@@ -278,9 +291,27 @@ const CSS = `
 .fold-root .fold-tally { margin: 0; flex: 1 1 100%; font-size: 15px; }
 .fold-root :focus-visible { outline: 3px solid var(--fold-vermilion); outline-offset: 2px; }
 .fold-root .fold-glyph { display: none; }
-.fold-root.fold-narrow { gap: 12px; }
-.fold-root.fold-narrow .fold-chart { width: min(540px, 52%); height: auto; aspect-ratio: 1 / 1; }
-.fold-root.fold-narrow .fold-panel { width: auto; flex: 1 1 190px; min-width: 170px; }
+.fold-root.fold-narrow { padding-block: 1px; grid-template-columns: minmax(0, 1fr) minmax(0, 49%); }
+.fold-root:where(.fold-narrow) .fold-panel { gap: 6px; padding: 4px; font-size: 14px; }
+.fold-root:where(.fold-narrow) .fold-title { font-size: 19px; }
+.fold-root:where(.fold-narrow) .fold-status { font-size: 14px; min-height: 0; }
+.fold-root:where(.fold-narrow) .fold-actions { gap: 5px; }
+.fold-root.fold-narrow button { padding: 6px; }
+.fold-root.fold-narrow .fold-punch { width: 17px; height: 17px; font-size: 12px; border-width: 1px; }
+.fold-root.fold-narrow .fold-strips { gap: 2px; }
+.fold-root.fold-narrow .fold-selectwrap { font-size: 0; gap: 0; }
+.fold-root.fold-narrow select { font-size: 16px; }
+@container (max-height: 300px) {
+  .fold-root .fold-panel { padding: 2px; gap: 2px; }
+  .fold-root .fold-head { gap: 4px; }
+  .fold-root .fold-stage { font-size: 10px; line-height: 1.1; }
+  .fold-root .fold-title { font-size: 15px; }
+  .fold-root .fold-summary { gap: 2px; }
+  .fold-root .fold-hud { font-size: 12px; line-height: 1.2; }
+  .fold-root .fold-status { font-size: 12px; line-height: 1.15; }
+  .fold-root .fold-actions { gap: 3px; }
+  .fold-root :focus-visible { outline-offset: -3px; }
+}
 .fold-root.fold-narrow [data-action="fold"] { flex: 1 1 100%; }
 .fold-root.fold-narrow [data-action="undo"], .fold-root.fold-narrow [data-action="restart"] { flex: 1 1 44px; }
 .fold-root.fold-narrow .fold-glyph { display: inline; }
@@ -383,7 +414,9 @@ export function createView(container) {
   const stageLine = htmlEl('span', 'fold-stage');
   const titleLine = htmlEl('strong', 'fold-title');
   headText.append(stageLine, titleLine);
-  head.appendChild(headText);
+  const ticketHole = htmlEl('span', 'fold-ticket-hole');
+  ticketHole.setAttribute('aria-hidden', 'true');
+  head.append(headText, ticketHole);
 
   const hud = htmlEl('p', 'fold-hud');
   const strips = htmlEl('div', 'fold-strips');
@@ -392,7 +425,12 @@ export function createView(container) {
   status.setAttribute('aria-live', 'polite');
   const chooser = htmlEl('div', 'fold-chooser');
   const actions = htmlEl('div', 'fold-actions');
-  panel.append(head, hud, strips, status, chooser, actions);
+  const summary = htmlEl('div', 'fold-summary');
+  summary.append(hud, strips);
+  const announcement = htmlEl('div', 'fold-announcement');
+  announcement.setAttribute('aria-live', 'polite');
+  announcement.setAttribute('aria-atomic', 'true');
+  panel.append(head, summary, status, chooser, actions, announcement);
   root.append(chart, panel);
   container.appendChild(root);
 
@@ -504,6 +542,7 @@ export function createView(container) {
     if (chooserMode === 'select') {
       const wrap = htmlEl('label', 'fold-selectwrap', 'Fold line');
       const select = document.createElement('select');
+      select.setAttribute('aria-label', 'Fold line');
       select.className = 'fold-select';
       for (const crease of stage.creases) {
         const option = document.createElement('option');
@@ -697,8 +736,9 @@ export function createView(container) {
           width: 600,
           height: fromLow ? hinge - 50 : 650 - hinge,
         };
-    const leaf = svgEl('g', { class: 'fold-leaf' });
-    leaf.appendChild(svgEl('rect', leafRect));
+    const leaf = svgEl('g', { class: 'fold-leaf', 'aria-hidden': 'true' });
+    // Snapshot the departing face before the committed landmarks and prints change.
+    leaf.append(grid.cloneNode(true), landmarks.cloneNode(true), trails.cloneNode(true));
     // The boat is clipped to the departing leaf so a wide hull never
     // spills across the crease while the leaf folds.
     const clipId = `${uid}-leaf-${foldGeneration}`;
@@ -706,10 +746,10 @@ export function createView(container) {
     clip.appendChild(svgEl('rect', leafRect));
     defs.appendChild(clip);
     leaf.setAttribute('clip-path', `url(#${clipId})`);
-    const leafBoat = buildBoat('solid');
-    const [ocx, ocy] = cellCenter(origin);
-    leafBoat.node.setAttribute('transform', `translate(${ocx},${ocy})`);
-    leaf.appendChild(leafBoat.node);
+    const leafBoat = solidBoat.node.cloneNode(true);
+    leafBoat.removeAttribute('data-cell');
+    leafBoat.removeAttribute('data-ink');
+    leaf.appendChild(leafBoat);
     fx.appendChild(leaf);
 
     const generation = foldGeneration;
@@ -791,7 +831,7 @@ export function createView(container) {
    * @param {boolean} disabled
    */
   function disableControl(control, disabled) {
-    releaseFocus(control);
+    if (disabled) releaseFocus(control);
     control.disabled = disabled;
   }
 
@@ -815,11 +855,15 @@ export function createView(container) {
     const predicted = finished ? { ok: false, reason: 'finished' } : preview(run, selected);
 
     if (prevRun && prevRun.id === run.id && run.frames.length > prevRun.frames.length && !paused) {
+      announcement.textContent = `Landed at ${cellLabel(last.cell)}. Punches: ${last.punches} of ${stage.offices.length}.`;
       animateFold(prevRun, last.via);
+    } else if (prevRun !== run) {
+      announcement.textContent = '';
     }
     prevRun = run;
 
     // Header and HUD.
+    ticketHole.hidden = !finished;
     stageLine.textContent = `Stage ${stage.id}`;
     titleLine.textContent = stage.title;
     hud.textContent = `${moveCount} fold${moveCount === 1 ? '' : 's'} · par ${stage.par}`;
@@ -885,7 +929,10 @@ export function createView(container) {
     } else {
       message = `Fold along the dots to print your boat at ${cellLabel(predicted.frame.cell)}.`;
     }
-    status.textContent = message;
+    if (stage.id === 2 && moveCount === 0 && predicted.ok) {
+      message = `Collect ① before docking. → ${cellLabel(predicted.frame.cell)}`;
+    }
+    if (status.textContent !== message) status.textContent = message;
 
     // Crease chooser: buttons by default, a labeled select below 600 px.
     const mode = isNarrow() ? 'select' : 'buttons';
@@ -931,6 +978,8 @@ export function createView(container) {
         actions.append(tally, replayButton, nextButton);
         winShown = true;
       }
+      disableControl(replayButton, paused);
+      disableControl(nextButton, paused);
       tally.textContent = `${points(score(run))} points · best ${points(
         Number.isFinite(model.best) ? model.best : 0,
       )}`;
@@ -961,5 +1010,9 @@ export function createView(container) {
     root.remove();
   }
 
-  return { render, bind, cancelFold, dispose };
+  function announceBlocked() {
+    announcement.textContent = `Blocked. ${status.textContent}.`;
+  }
+
+  return { render, bind, cancelFold, announceBlocked, dispose };
 }

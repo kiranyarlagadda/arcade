@@ -355,7 +355,7 @@ it('FOLD-10 survives a delayed stage echo after the next move', () => {
   expect(root.querySelector('[data-crease="V2"]').getAttribute('aria-pressed')).toBe('true');
   expect(root.querySelector('[data-action="fold"]').disabled).toBe(true);
   expect(status()).toBe('Reef');
-  expect(first.states).toHaveLength(4); // the reset fired exactly once
+  expect(first.states).toHaveLength(delivered); // still running after the reset
 
   // ---- Restart clears the attempt but never the stage: still 3.
   key({ key: 'r' });
@@ -528,6 +528,9 @@ it('FOLD-11 interrupts a moving leaf without rolling back ink or replaying sound
     // ---- The first leaf is still moving when the second fold lands.
     // Forcing its finish late must not touch the newer overlay.
     expect(leaves()).toBe(1);
+    for (const part of ['gridline', 'reef', 'office-done', 'dry', 'bead']) {
+      expect.soft(root.querySelector('.fold-leaf .fold-' + part)).toBeTruthy();
+    }
     animations[0].finish();
     expect(leaves()).toBe(1);
 
@@ -757,4 +760,65 @@ it('FOLD-12 mounts two lazy ferries and preserves the first move through real ob
   // ---- Both ferries come off the page.
   second.remove();
   first.remove();
+});
+it('locks both ticket controls and direct advance during pause', () => {
+  const { host, instance, results } = mountDirect(1);
+  host.querySelector('[data-action="fold"]').click();
+  instance.pause();
+  for (const name of ['next', 'replay']) {
+    const button = host.querySelector('[data-action="' + name + '"]');
+    expect.soft(button.disabled).toBe(true);
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  }
+  instance.advance();
+  expect(host.hasAttribute('stage')).toBe(false);
+  expect(host.querySelector('.fold-tally')).toBeTruthy();
+  instance.resume();
+  expect(results).toHaveLength(1);
+  host.querySelector('[data-action="replay"]').click();
+  host.querySelector('[data-action="fold"]').click();
+  host.querySelector('[data-action="next"]').click();
+  expect(host.getAttribute('stage')).toBe('2');
+});
+
+it('prints the completion hole without credit and announces the actual crossing', () => {
+  const { host, instance } = mountDirect(1);
+  const fold = () => host.querySelector('[data-action="fold"]').click();
+  expect.soft(host.querySelector('.fold-boat-solid .fold-bead')).toBeTruthy();
+  fold();
+  expect.soft(host.querySelector('.fold-ticket-hole:not([hidden])')).toBeTruthy();
+  expect(host.querySelectorAll('.fold-punch-done')).toHaveLength(0);
+  instance.advance();
+  expect.soft(host.textContent).toContain('Collect ① before docking.');
+  fold();
+  const announcement = () => host.querySelector('.fold-announcement[aria-live="polite"]')?.textContent;
+  expect.soft(announcement()).toContain('Landed at E2');
+  expect.soft(announcement()).toContain('1 of 1');
+  instance.setParams({ stage: 3 });
+  host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+  expect(announcement()).toContain('Reef');
+});
+
+it('keeps focus on an enabled native chooser and restores it when disabled', () => {
+  const { host, instance } = mountDirect(2);
+  vi.spyOn(host, 'getBoundingClientRect').mockReturnValue({ width: 360 });
+  instance.restart();
+  const select = host.querySelector('select');
+  select.focus();
+  select.value = 'H3';
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(document.activeElement === select).toBe(true);
+  instance.pause();
+  expect(document.activeElement === host).toBe(true);
+});
+
+it('stops sound for real resets without publishing duplicate running states', () => {
+  const stop = vi.fn();
+  mountSoundSpy.mockImplementationOnce(() => ({ stop, dispose: vi.fn(), setEnabled: vi.fn() }));
+  const { instance, states } = mountDirect(2);
+  instance.restart();
+  instance.setParams({ stage: 3 });
+  instance.setParams({ stage: 3, sound: true });
+  expect.soft(stop).toHaveBeenCalledTimes(2);
+  expect(states).toEqual([{ state: 'running' }]);
 });

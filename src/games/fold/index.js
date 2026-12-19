@@ -94,12 +94,14 @@ export function create({ container, params, element }) {
 
   /** A fresh attempt: the launch frame again, the first crease selected. */
   function freshAttempt() {
+    const wasFinished = won(run);
+    sound.stop();
     run = start(stageId);
     selected = level(stageId).creases[0];
     render();
     // A reset underneath a pause stays paused: the running transition
     // belongs to resume, never to the reset beneath it.
-    if (!paused) {
+    if (wasFinished && !paused) {
       emit('game-state', { state: 'running' });
     }
   }
@@ -107,9 +109,8 @@ export function create({ container, params, element }) {
   /**
    * Move the mount onto one chart: the launch frame again, the first
    * listed crease selected. Bests and the pause flag are retained, the
-   * reset is synchronous, fires exactly one running transition unless it
-   * lands inside a pause it keeps, and no attribute is ever written
-   * from here.
+   * reset is synchronous and publishes running only when leaving results.
+   * Attribute writes belong to advance().
    * @param {number} id
    */
   function resetStage(id) {
@@ -149,7 +150,7 @@ export function create({ container, params, element }) {
    * moves the mount.
    */
   function advance() {
-    if (disposed || !won(run)) {
+    if (disposed || paused || !won(run)) {
       return;
     }
     const target = (run.id % levels.length) + 1;
@@ -161,7 +162,7 @@ export function create({ container, params, element }) {
    * @param {import('./view.js').Action} action
    */
   function dispatch(action) {
-    if (disposed) {
+    if (disposed || paused) {
       return;
     }
     if (action.action === 'restart' || action.action === 'replay') {
@@ -189,6 +190,7 @@ export function create({ container, params, element }) {
       if (next === run) {
         // The blocked cue belongs to an explicit invalid attempt only:
         // disabled controls, previews and locked inputs stay silent.
+        view.announceBlocked();
         sound.play('blocked');
         return; // a rejected landing spends no turn and changes nothing
       }
@@ -219,7 +221,6 @@ export function create({ container, params, element }) {
       run = next;
       render();
     }
-    // 'next' arrives with ticket 10.
   }
 
   /**
