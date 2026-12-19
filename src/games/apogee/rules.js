@@ -229,6 +229,52 @@ function resetTransfer(s) {
 }
 
 /**
+ * Bank a delivery: fare plus chain bonus plus the precision tip, advance the
+ * route, then rewind to the next approach.
+ * @param {State} s flight state settled inside the chute
+ * @returns {State}
+ */
+function deliver(s) {
+  const chain = s.chain + 1;
+  const award = 100 + 25 * Math.min(4, s.chain) + (Math.abs(s.k) <= 1 ? 50 : 0);
+  const paid = {
+    ...s,
+    score: s.score + award,
+    leg: s.leg + 1,
+    chain,
+    longest: Math.max(s.longest, chain),
+    receipt: `PAID ${award}`,
+  };
+  return resetTransfer(paid);
+}
+
+/**
+ * Advance the flight one tick. The queued edge is discarded: the courier
+ * samples the saddle only at f=30 and settles at f=60, and f=60 is never
+ * returned as a running frame.
+ * @param {State} s flight state
+ * @returns {State}
+ */
+function advanceFlight(s) {
+  const q = { ...s, f: s.f + 1 };
+  if (q.f === 30) {
+    const { parcel } = targets(s.leg);
+    q.loaded = inside(point(s.leg, s.k, 30), parcel, route(s.leg).parcelRadius);
+  }
+  if (q.f < 60) {
+    return q;
+  }
+  if (!q.loaded) {
+    return settleFailure(q, 'EMPTY');
+  }
+  const { chute } = targets(s.leg);
+  if (!inside(point(s.leg, s.k, 60), chute, route(s.leg).chuteRadius)) {
+    return settleFailure(q, 'WIDE');
+  }
+  return deliver(q);
+}
+
+/**
  * One orbit tick. A press releases on the tangent and freezes the current
  * error; otherwise the arm advances once and the last orbit edge (2P) fails
  * LATE the instant it is reached.
@@ -264,8 +310,7 @@ export function step(s, press) {
     case 'orbit':
       return stepOrbit(s, press);
     case 'flight':
-      // Flight progression lands in APOGEE-04; this ticket owns the launch.
-      return { ...s };
+      return advanceFlight(s);
     default:
       throw new RangeError(`unknown apogee phase ${String(s.phase)}`);
   }

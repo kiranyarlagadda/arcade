@@ -152,3 +152,110 @@ describe('apogee state machine', () => {
     expect(edgeLate.age).not.toBe(720);
   });
 });
+
+describe('apogee flight settlement', () => {
+  it('samples BC only at thirty and distinguishes empty from wide', () => {
+    // West BC (leg 1) wound to age 103 with one banked delivery: the release
+    // freezes k at 13 and the counters start from score 150, chain 1, seals 3.
+    const wound = Object.freeze({
+      phase: 'orbit', leg: 1, age: 103, k: 0, f: 0, loaded: false,
+      seals: 3, score: 150, chain: 1, longest: 1, misses: 0, receipt: '',
+    });
+    const released = step(wound, true);
+    expect(released.phase).toBe('flight');
+    expect(released.k).toBe(13);
+    expect(released.f).toBe(0);
+    expect(released.loaded).toBe(false);
+
+    // Wind to f=29: the courier sits inside the saddle but has not been
+    // sampled yet, so loaded is still false.
+    let at29 = released;
+    for (let i = 0; i < 29; i += 1) {
+      at29 = step(at29, false);
+    }
+    expect(at29.f).toBe(29);
+    expect(at29.loaded).toBe(false);
+    const near = point(1, 13, 29);
+    expect(Math.hypot(near.x - 600, near.y - 240)).toBeCloseTo(23.080419, 6);
+    expect(inside(near, { x: 600, y: 240 }, 24)).toBe(true);
+
+    // A queued edge is discarded mid-flight: f still advances by exactly one
+    // and the frozen k survives, even though the crest is now outside.
+    const at30 = step(at29, true);
+    const crest = point(1, 13, 30);
+    expect(at30.f).toBe(30);
+    expect(at30.k).toBe(13);
+    expect(at30.loaded).toBe(false);
+    expect(Math.hypot(crest.x - 600, crest.y - 240)).toBeCloseTo(24.384719, 6);
+    expect(inside(crest, { x: 600, y: 240 }, 24)).toBe(false);
+
+    // The counters hold all the way to the settlement tick.
+    let at59 = at30;
+    for (let i = 0; i < 29; i += 1) {
+      at59 = step(at59, false);
+    }
+    expect(at59.f).toBe(59);
+    expect(at59.score).toBe(150);
+    expect(at59.seals).toBe(3);
+
+    // F=60 settles EMPTY on the same leg: one seal spent, chain cleared.
+    const empty = step(at59, true);
+    expect(empty.phase).toBe('orbit');
+    expect(empty.receipt).toBe('EMPTY');
+    expect(empty.leg).toBe(1);
+    expect(empty.score).toBe(150);
+    expect(empty.seals).toBe(2);
+    expect(empty.chain).toBe(0);
+    expect(empty.age).toBe(0);
+    expect(empty.misses).toBe(1);
+
+    // Return AB (leg 4) wound to age 80: k freezes at 5, the saddle is
+    // caught at thirty, but the chute rim is missed by a mile.
+    const returnWound = Object.freeze({
+      phase: 'orbit', leg: 4, age: 80, k: 0, f: 0, loaded: false,
+      seals: 3, score: 0, chain: 0, longest: 0, misses: 0, receipt: '',
+    });
+    const caught = step(returnWound, true);
+    expect(caught.k).toBe(5);
+    let sampled = caught;
+    for (let i = 0; i < 30; i += 1) {
+      sampled = step(sampled, false);
+    }
+    expect(sampled.f).toBe(30);
+    expect(sampled.loaded).toBe(true);
+    const saddle = point(4, 5, 30);
+    expect(Math.hypot(saddle.x - 360, saddle.y - 40)).toBeCloseTo(17.262934, 6);
+
+    // F=60 lands outside the chute: WIDE, not EMPTY, and f=60 never shows
+    // up as a running frame.
+    let settled = sampled;
+    for (let i = 0; i < 30; i += 1) {
+      settled = step(settled, false);
+    }
+    const rim = point(4, 5, 60);
+    expect(Math.hypot(rim.x - 520, rim.y - 100)).toBeCloseTo(33.755677, 6);
+    expect(settled.phase).toBe('orbit');
+    expect(settled.receipt).toBe('WIDE');
+    expect(settled.leg).toBe(4);
+    expect(settled.score).toBe(0);
+    expect(settled.seals).toBe(2);
+    expect(settled.chain).toBe(0);
+    expect(settled.age).toBe(0);
+
+    // One tick earlier on the same arm the parcel sticks: PAID 100, leg 5.
+    const early = Object.freeze({ ...returnWound, age: 79 });
+    const earlyFlight = step(early, true);
+    expect(earlyFlight.k).toBe(4);
+    let paid = earlyFlight;
+    for (let i = 0; i < 60; i += 1) {
+      paid = step(paid, false);
+    }
+    expect(paid.phase).toBe('orbit');
+    expect(paid.receipt).toBe('PAID 100');
+    expect(paid.score).toBe(100);
+    expect(paid.chain).toBe(1);
+    expect(paid.longest).toBe(1);
+    expect(paid.leg).toBe(5);
+    expect(paid.age).toBe(0);
+  });
+});
