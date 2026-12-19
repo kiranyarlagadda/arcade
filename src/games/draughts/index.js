@@ -87,10 +87,11 @@ function ensureStyle() {
   const style = document.createElement('style');
   style.id = 'draughts-game-style';
   style.textContent = `
-arcade-game[name="draughts"] .draughts-wrap { display: flex; width: 100%; height: 100%; font-family: ui-sans-serif, system-ui, sans-serif; box-sizing: border-box; }
+arcade-game[name="draughts"] .draughts-wrap { display: flex; container-type: inline-size; width: 100%; height: 100%; font-family: ui-sans-serif, system-ui, sans-serif; box-sizing: border-box; }
 arcade-game[name="draughts"] .draughts-wrap *, arcade-game[name="draughts"] .draughts-wrap *::before, arcade-game[name="draughts"] .draughts-wrap *::after { box-sizing: border-box; }
 arcade-game[name="draughts"] .draughts-board-holder { position: relative; height: 100%; aspect-ratio: 1 / 1; flex: 0 0 auto; background: #04050a; }
 arcade-game[name="draughts"] .draughts-board { display: block; width: 100%; height: 100%; touch-action: none; }
+arcade-game[name="draughts"] .draughts-square:focus-visible { outline: 5px solid white; outline-offset: -9px; }
 arcade-game[name="draughts"] .draughts-square { cursor: default; }
 arcade-game[name="draughts"] .draughts-square-dark { cursor: pointer; }
 arcade-game[name="draughts"] .draughts-piece { cursor: grab; transition: transform 120ms ease; }
@@ -104,6 +105,11 @@ arcade-game[name="draughts"] .draughts-level { font-size: 12px; color: #9aa3b8; 
 arcade-game[name="draughts"] .draughts-moves { flex: 1 1 auto; min-height: 0; overflow-y: auto; border-top: 1px solid rgba(255,255,255,0.10); border-bottom: 1px solid rgba(255,255,255,0.10); padding: 4px 2px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
 arcade-game[name="draughts"] .draughts-move-row { display: grid; grid-template-columns: 26px 1fr 1fr; gap: 6px; padding: 1px 0; }
 arcade-game[name="draughts"] .draughts-move-num { color: #5c6478; }
+@container (max-width: 440px) {
+  arcade-game[name="draughts"] .draughts-sidebar { gap: 4px; padding: 6px; }
+  arcade-game[name="draughts"] .draughts-move-row { grid-template-columns: max-content minmax(0, 1fr); gap: 0 4px; overflow-wrap: anywhere; }
+  arcade-game[name="draughts"] .draughts-move-num { grid-row: span 2; }
+}
 arcade-game[name="draughts"] .draughts-record { font-size: 12px; color: #9aa3b8; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 arcade-game[name="draughts"] .draughts-newgame { align-self: flex-start; background: #161b27; color: #eef1f8; border: 1px solid rgba(255,255,255,0.10); border-radius: 6px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
 arcade-game[name="draughts"] .draughts-newgame:hover { border-color: #ffb454; }
@@ -170,6 +176,7 @@ export function create({ container, params, element }) {
   sidebar.className = 'draughts-sidebar';
 
   const statusEl = document.createElement('div');
+  statusEl.setAttribute('role', 'status');
   statusEl.className = 'draughts-status';
 
   const levelEl = document.createElement('div');
@@ -433,14 +440,33 @@ export function create({ container, params, element }) {
     deliver(msg);
   }
 
-  // ---- pointer interaction: click to move, or drag ---------------------------
+  function onBoardKeyDown(event) {
+    if (event.altKey || event.ctrlKey || event.metaKey || endActiveDrag) return;
+    const sq = board.squareFromTarget(event.target);
+    if (sq < 0) return;
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      board.moveFocus(sq, event.key);
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (!event.repeat) activateSquare(sq);
+    } else if (event.key === 'Escape' && selected != null) {
+      event.preventDefault();
+      clearSelection();
+    }
+  }
 
   function onBoardPointerDown(event) {
     if (event.button > 0) return;
+    const sq = board.squareFromTarget(event.target);
+    board.focusSquare(sq);
+    activateSquare(sq, event);
+  }
+
+  function activateSquare(sq, event) {
     if (disposed || paused || gameOver) return;
     if (pos.turn !== humanColor) return;
 
-    const sq = board.squareFromTarget(event.target);
     if (sq < 0) return;
 
     if (selected != null) {
@@ -450,7 +476,7 @@ export function create({ container, params, element }) {
       const isOwnPiece = code !== 0 && colorOf(code) === humanColor;
       if (isOwnPiece && candidates.length > 0) {
         selectSquare(sq);
-        beginDrag(event, sq, movePool);
+        if (event) beginDrag(event, sq, movePool);
         return;
       }
       clearSelection();
@@ -463,7 +489,7 @@ export function create({ container, params, element }) {
     const candidates = movesFrom(sq);
     if (candidates.length === 0) return; // this piece has no legal move, mandatory capture elsewhere or simply stuck
     selectSquare(sq);
-    beginDrag(event, sq, movePool);
+    if (event) beginDrag(event, sq, movePool);
   }
 
   /** `candidates` is the full set of legal sequences from `fromSq`, captured
@@ -614,6 +640,7 @@ export function create({ container, params, element }) {
     cancelEngineRequest();
     endActiveDrag?.();
     board.svg.removeEventListener('pointerdown', onBoardPointerDown);
+    board.svg.removeEventListener('keydown', onBoardKeyDown);
     newGameBtn.removeEventListener('click', onNewGameClick);
     worker?.terminate();
     board.dispose();
@@ -621,6 +648,7 @@ export function create({ container, params, element }) {
   }
 
   board.svg.addEventListener('pointerdown', onBoardPointerDown);
+  board.svg.addEventListener('keydown', onBoardKeyDown);
   newGameBtn.addEventListener('click', onNewGameClick);
 
   board.setCoords(!!current.coords);

@@ -92,10 +92,11 @@ function ensureStyle() {
   const style = document.createElement('style');
   style.id = 'chess-game-style';
   style.textContent = `
-arcade-game[name="chess"] .chess-wrap { display: flex; width: 100%; height: 100%; font-family: ui-sans-serif, system-ui, sans-serif; box-sizing: border-box; }
+arcade-game[name="chess"] .chess-wrap { display: flex; container-type: inline-size; width: 100%; height: 100%; font-family: ui-sans-serif, system-ui, sans-serif; box-sizing: border-box; }
 arcade-game[name="chess"] .chess-wrap *, arcade-game[name="chess"] .chess-wrap *::before, arcade-game[name="chess"] .chess-wrap *::after { box-sizing: border-box; }
 arcade-game[name="chess"] .chess-board-holder { position: relative; height: 100%; aspect-ratio: 1 / 1; flex: 0 0 auto; background: #04050a; }
 arcade-game[name="chess"] .chess-board { display: block; width: 100%; height: 100%; touch-action: none; }
+arcade-game[name="chess"] .chess-square:focus-visible { outline: 5px solid white; outline-offset: -9px; }
 arcade-game[name="chess"] .chess-square { cursor: pointer; }
 arcade-game[name="chess"] .chess-piece { cursor: grab; transition: transform 120ms ease; }
 @media (prefers-reduced-motion: reduce) {
@@ -108,6 +109,11 @@ arcade-game[name="chess"] .chess-level { font-size: 12px; color: #9aa3b8; font-f
 arcade-game[name="chess"] .chess-moves { flex: 1 1 auto; min-height: 0; overflow-y: auto; border-top: 1px solid rgba(255,255,255,0.10); border-bottom: 1px solid rgba(255,255,255,0.10); padding: 4px 2px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
 arcade-game[name="chess"] .chess-move-row { display: grid; grid-template-columns: 26px 1fr 1fr; gap: 6px; padding: 1px 0; }
 arcade-game[name="chess"] .chess-move-num { color: #5c6478; }
+@container (max-width: 440px) {
+  arcade-game[name="chess"] .chess-sidebar { gap: 4px; padding: 6px; }
+  arcade-game[name="chess"] .chess-move-row { grid-template-columns: max-content minmax(0, 1fr); gap: 0 4px; overflow-wrap: anywhere; }
+  arcade-game[name="chess"] .chess-move-num { grid-row: span 2; }
+}
 arcade-game[name="chess"] .chess-record { font-size: 12px; color: #9aa3b8; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 arcade-game[name="chess"] .chess-newgame { align-self: flex-start; background: #161b27; color: #eef1f8; border: 1px solid rgba(255,255,255,0.10); border-radius: 6px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
 arcade-game[name="chess"] .chess-newgame:hover { border-color: #ffb454; }
@@ -179,6 +185,7 @@ export function create({ container, params, element }) {
   sidebar.className = 'chess-sidebar';
 
   const statusEl = document.createElement('div');
+  statusEl.setAttribute('role', 'status');
   statusEl.className = 'chess-status';
 
   const levelEl = document.createElement('div');
@@ -452,10 +459,11 @@ export function create({ container, params, element }) {
     pendingPromotion = { fromSq, toSq, candidates };
     const wrap = document.createElement('div');
     wrap.className = 'chess-promo';
-    for (const type of [PIECE.Q, PIECE.R, PIECE.B, PIECE.N]) {
+    for (const [type, name] of [[PIECE.Q, 'queen'], [PIECE.R, 'rook'], [PIECE.B, 'bishop'], [PIECE.N, 'knight']]) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'chess-promo-btn';
+      btn.setAttribute('aria-label', `Promote to ${name}`);
       const code = type + (humanColor === 'b' ? 8 : 0);
       const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       icon.setAttribute('viewBox', '0 0 100 100');
@@ -477,6 +485,7 @@ export function create({ container, params, element }) {
     }
     boardHolder.appendChild(wrap);
     promotionEl = wrap;
+    wrap.firstElementChild.focus();
     document.addEventListener('keydown', onPromotionKeydown);
   }
 
@@ -499,6 +508,7 @@ export function create({ container, params, element }) {
 
   function closePromotionDom() {
     if (promotionEl) {
+      if (promotionEl.contains(document.activeElement)) board.focusSquare(pendingPromotion.toSq);
       promotionEl.remove();
       promotionEl = null;
     }
@@ -509,14 +519,33 @@ export function create({ container, params, element }) {
     if (e.key === 'Escape') cancelPromotion();
   }
 
-  // ---- pointer interaction: click to move, or drag ---------------------------
+  function onBoardKeyDown(event) {
+    if (event.altKey || event.ctrlKey || event.metaKey || endActiveDrag) return;
+    const sq = board.squareFromTarget(event.target);
+    if (sq < 0) return;
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      board.moveFocus(sq, event.key);
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (!event.repeat) activateSquare(sq);
+    } else if (event.key === 'Escape' && selected != null) {
+      event.preventDefault();
+      clearSelection();
+    }
+  }
 
   function onBoardPointerDown(event) {
     if (event.button > 0) return;
+    const sq = board.squareFromTarget(event.target);
+    board.focusSquare(sq);
+    activateSquare(sq, event);
+  }
+
+  function activateSquare(sq, event) {
     if (disposed || paused || gameOver || pendingPromotion) return;
     if (pos.turn !== humanColor) return;
 
-    const sq = board.squareFromTarget(event.target);
     if (sq < 0) return;
 
     const code = pos.board[sq];
@@ -530,7 +559,7 @@ export function create({ container, params, element }) {
 
     if (isOwnPiece) {
       selectSquare(sq);
-      beginDrag(event, sq);
+      if (event) beginDrag(event, sq);
       return;
     }
 
@@ -685,6 +714,7 @@ export function create({ container, params, element }) {
     cancelPromotion();
     closePromotionDom();
     board.svg.removeEventListener('pointerdown', onBoardPointerDown);
+    board.svg.removeEventListener('keydown', onBoardKeyDown);
     newGameBtn.removeEventListener('click', onNewGameClick);
     worker?.terminate();
     board.dispose();
@@ -692,6 +722,7 @@ export function create({ container, params, element }) {
   }
 
   board.svg.addEventListener('pointerdown', onBoardPointerDown);
+  board.svg.addEventListener('keydown', onBoardKeyDown);
   newGameBtn.addEventListener('click', onNewGameClick);
 
   board.setCoords(!!current.coords);

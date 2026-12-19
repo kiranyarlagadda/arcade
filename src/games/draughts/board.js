@@ -14,9 +14,10 @@
 // sharing. Every existing chess test still passes unchanged because chess's
 // board.js was never touched.
 
-import { squareName, parseSquare } from './rules.js';
+import { squareName, parseSquare, colorOf, typeOf } from './rules.js';
 import { PIECE_SYMBOLS, symbolId } from './pieces.js';
 
+const PIECE_NAMES = ['empty', 'man', 'king'];
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export const BOARD_PX = 800;
@@ -86,7 +87,9 @@ export function createBoard() {
   const svg = svgEl('svg', { viewBox: `0 0 ${BOARD_PX} ${BOARD_PX}` });
   svg.classList.add('draughts-board');
 
-  const squaresLayer = svgEl('g');
+  svg.setAttribute('role', 'grid');
+  svg.setAttribute('aria-label', 'Draughts board. Arrow keys to navigate, Enter or Space to select or move, Escape to cancel.');
+  const squaresLayer = svgEl('g', { role: 'rowgroup' });
   const lastMoveLayer = svgEl('g');
   const selectedLayer = svgEl('g');
   const coordsLayer = svgEl('g');
@@ -109,7 +112,10 @@ export function createBoard() {
   // would eat the click meant for the square underneath it.
   for (const layer of [lastMoveLayer, selectedLayer, coordsLayer, captureFlashLayer, markersLayer, dimLayer]) {
     layer.style.pointerEvents = 'none';
+    layer.setAttribute('aria-hidden', 'true');
   }
+
+  piecesLayer.setAttribute('aria-hidden', 'true');
 
   let orientation = 'white';
   let coordsOn = true;
@@ -166,20 +172,25 @@ export function createBoard() {
     squaresLayer.replaceChildren();
     coordsLayer.replaceChildren();
     squareEls.clear();
-    for (let rank = 0; rank < 8; rank++) {
-      for (let file = 0; file < 8; file++) {
+    const initial = parseSquare(orientation === 'white' ? 'c3' : 'f6');
+    for (let row = 0; row < 8; row++) {
+      const rank = orientation === 'white' ? 7 - row : row;
+      const rowEl = svgEl('g', { role: 'row' });
+      squaresLayer.appendChild(rowEl);
+      for (let col = 0; col < 8; col++) {
+        const file = orientation === 'white' ? col : 7 - col;
         const sq = rank * 16 + file;
         const { x, y } = xy(sq);
-        const { col, row } = colRow(sq);
         const dark = isDark(file, rank);
         const rect = svgEl('rect', {
+          role: 'gridcell', tabindex: sq === initial ? 0 : -1, 'aria-selected': false,
           x, y, width: SQUARE_PX, height: SQUARE_PX,
           fill: dark ? COLORS.sqDark : COLORS.sqLight,
         });
         rect.classList.add('draughts-square');
         if (dark) rect.classList.add('draughts-square-dark');
         rect.dataset.square = squareName(sq);
-        squaresLayer.appendChild(rect);
+        rowEl.appendChild(rect);
         squareEls.set(sq, rect);
 
         if (row === 7) {
@@ -282,6 +293,9 @@ export function createBoard() {
     for (let sq = 0; sq < 128; sq++) {
       if (sq & 0x88) continue;
       const code = pos.board[sq];
+      const color = code && colorOf(code) === 'w' ? 'amber' : 'blue';
+      const label = code ? `${color} ${PIECE_NAMES[typeOf(code)]}` : isDark(sq & 7, sq >> 4) ? 'empty' : 'unplayable';
+      squareEls.get(sq).setAttribute('aria-label', `${squareName(sq)}, ${label}`);
       if (code) wanted.set(sq, code);
     }
 
@@ -315,7 +329,24 @@ export function createBoard() {
     coordsLayer.style.display = coordsOn ? '' : 'none';
   }
 
+  function moveFocus(sq, key) {
+    const { col, row } = colRow(sq);
+    const dx = Number(key === 'ArrowRight') - Number(key === 'ArrowLeft');
+    const dy = Number(key === 'ArrowDown') - Number(key === 'ArrowUp');
+    const next = squareFromBoardPoint((col + dx) * SQUARE_PX, (row + dy) * SQUARE_PX);
+    if (next >= 0) focusSquare(next);
+  }
+
+  function focusSquare(sq) {
+    const cell = squareEls.get(sq);
+    if (!cell) return;
+    squaresLayer.querySelector('[tabindex="0"]').setAttribute('tabindex', '-1');
+    cell.setAttribute('tabindex', '0');
+    cell.focus();
+  }
+
   function setSelected(sq) {
+    for (const [index, cell] of squareEls) cell.setAttribute('aria-selected', String(index === sq));
     selectedLayer.replaceChildren();
     if (sq == null) return;
     const { x, y } = xy(sq);
@@ -329,8 +360,10 @@ export function createBoard() {
 
   /** @param {number[]} squares every square that is a legal next step from whatever is selected */
   function setLegalTargets(squares) {
+    for (const cell of squareEls.values()) cell.removeAttribute('aria-description');
     markersLayer.replaceChildren();
     for (const sq of squares) {
+      squareEls.get(sq).setAttribute('aria-description', 'Legal move');
       const { x, y } = xy(sq);
       const dot = svgEl('circle', { cx: x + SQUARE_PX / 2, cy: y + SQUARE_PX / 2, r: 13, fill: COLORS.legal });
       dot.classList.add('draughts-target');
@@ -421,6 +454,8 @@ export function createBoard() {
     setPosition,
     setOrientation,
     setCoords,
+    focusSquare,
+    moveFocus,
     setSelected,
     setLegalTargets,
     setLastMove,

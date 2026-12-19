@@ -200,6 +200,37 @@ describe('chess board', () => {
     expect(el.querySelectorAll('use').length).toBe(32);
   });
 
+  it('plays e2 to e4 with one board tab stop and announces the resulting position', async () => {
+    const el = await mountChess();
+    const grid = el.querySelector('[role="grid"]');
+    const tabStops = () => grid.querySelectorAll('[tabindex="0"]');
+    expect(tabStops()).toHaveLength(1);
+    const origin = tabStops()[0];
+    expect(origin.getAttribute('aria-label')).toBe('e2, white pawn');
+    origin.focus();
+    function press(key) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      document.activeElement.dispatchEvent(event);
+      return event.defaultPrevented;
+    }
+    expect(press('Tab')).toBe(false);
+    expect(press('Enter')).toBe(true);
+    expect(origin.getAttribute('aria-selected')).toBe('true');
+    press('Escape');
+    expect(origin.getAttribute('aria-selected')).toBe('false');
+    press(' ');
+    press('ArrowUp');
+    press('ArrowUp');
+    expect(document.activeElement.dataset.square).toBe('e4');
+    expect(document.activeElement.getAttribute('aria-description')).toBe('Legal move');
+    press('Enter');
+    expect(el.querySelector('.chess-moves').textContent).toContain('e4');
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]).toBe(document.activeElement);
+    expect(document.activeElement.getAttribute('aria-label')).toBe('e4, white pawn');
+    expect(origin.getAttribute('aria-label')).toBe('e2, empty');
+  });
+
   it('moves a pawn from e2 to e4 by clicking, and lists it in SAN', async () => {
     const el = await mountChess();
 
@@ -208,6 +239,19 @@ describe('chess board', () => {
 
     expect(el.game.fen).toBe('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1');
     expect(el.querySelector('.chess-moves').textContent).toContain('e4');
+  });
+
+  it('returns focus to the destination after keyboard promotion', async () => {
+    const el = await mountChess();
+    el.game.load('4k3/P7/8/8/8/8/8/4K3 w - - 0 1');
+    el.querySelector('.chess-square[data-square="a7"]').focus();
+    for (const key of ['Enter', 'ArrowUp', 'Enter']) {
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    }
+    expect(document.activeElement.getAttribute('aria-label')).toBe('Promote to queen');
+    document.activeElement.click();
+    expect(document.activeElement.getAttribute('aria-label')).toBe('a8, white queen');
+    expect(document.activeElement.getAttribute('tabindex')).toBe('0');
   });
 
   it('offers all four pieces on a promoting move and completes it on choice', async () => {

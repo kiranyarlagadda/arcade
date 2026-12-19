@@ -214,6 +214,37 @@ describe('draughts board', () => {
     expect(el.querySelectorAll('use').length).toBe(24);
   });
 
+  it('plays c3 to d4 with one board tab stop and announces the resulting position', async () => {
+    const el = await mountDraughts();
+    const grid = el.querySelector('[role="grid"]');
+    const tabStops = () => grid.querySelectorAll('[tabindex="0"]');
+    expect(tabStops()).toHaveLength(1);
+    const origin = tabStops()[0];
+    expect(origin.getAttribute('aria-label')).toBe('c3, amber man');
+    origin.focus();
+    function press(key) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      document.activeElement.dispatchEvent(event);
+      return event.defaultPrevented;
+    }
+    expect(press('Tab')).toBe(false);
+    expect(press('Enter')).toBe(true);
+    expect(origin.getAttribute('aria-selected')).toBe('true');
+    press('Escape');
+    expect(origin.getAttribute('aria-selected')).toBe('false');
+    press(' ');
+    press('ArrowUp');
+    press('ArrowRight');
+    expect(document.activeElement.dataset.square).toBe('d4');
+    expect(document.activeElement.getAttribute('aria-description')).toBe('Legal move');
+    press('Enter');
+    expect(el.querySelector('.draughts-moves').textContent).toContain('c3-d4');
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]).toBe(document.activeElement);
+    expect(document.activeElement.getAttribute('aria-label')).toBe('d4, amber man');
+    expect(origin.getAttribute('aria-label')).toBe('c3, empty');
+  });
+
   it('moves a man from a3 to b4 by clicking, and lists it in the move list', async () => {
     const el = await mountDraughts();
 
