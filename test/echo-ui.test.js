@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as soundEngine from '../src/audio/sound.js';
+import { createAudio } from '../src/games/echo/audio.js';
 import { bindPads, eventMs } from '../src/games/echo/input.js';
 import { createView } from '../src/games/echo/view.js';
 
@@ -233,6 +235,90 @@ describe('echo ui', () => {
       if (realMatchMedia === undefined) delete window.matchMedia;
       else window.matchMedia = realMatchMedia;
       host.remove();
+    }
+  });
+
+  it('ECHO-09 consumes late pulses without a catch-up chord', () => {
+    // A stand-in for the arcade element: the mount is spied in this test
+    // only, so no real engine, audio context or unlock listener attaches.
+    const element = document.createElement('div');
+    document.body.append(element);
+
+    // A fake handle records every play call and forwarded control, and
+    // the spy hands this one handle back for the single mount.
+    const handle = {
+      play: vi.fn(),
+      setEnabled: vi.fn(),
+      unlock: vi.fn(),
+      stop: vi.fn(),
+      dispose: vi.fn(),
+    };
+    const mountSpy = vi.spyOn(soundEngine, 'mountSound').mockReturnValue(handle);
+
+    try {
+      // Grove params: the scheduler mounts the shared engine exactly once
+      // around params.sound.
+      const audio = createAudio(element, { mode: 'grove', sound: true });
+      expect(mountSpy).toHaveBeenCalledTimes(1);
+      expect(mountSpy.mock.calls[0]).toEqual([element, 'echo', true]);
+
+      // The grove row one context with every identifier stated: the row
+      // A.S.A..., a live run, a nonfinal row and no calibration.
+      const ctx = { row: 'A.S.A...', run: true, final: false, calibrating: false };
+
+      // The count-in frames: pump 0, 500, 1099 schedules the leading
+      // ticks only, then the call history clears without the cursor
+      // resetting.
+      audio.pump(0, ctx);
+      audio.pump(500, ctx);
+      audio.pump(1099, ctx);
+      handle.play.mockClear();
+
+      // The late frames: 1100 catches pulse two inside the lookahead,
+      // 1110 and 1200 miss it, 1801 arrives past pulse three's center and
+      // consumes it silently, and 2300 catches pulse four with its S.
+      audio.pump(1100, ctx);
+      audio.pump(1110, ctx);
+      audio.pump(1200, ctx);
+      audio.pump(1801, ctx);
+      audio.pump(2300, ctx);
+
+      // Exactly the caught pulse-two tick with its A and the caught
+      // pulse-four tick with its S — and no late 1800 tick anywhere.
+      expect(handle.play.mock.calls).toEqual([
+        ['tick', 1, 100],
+        ['A', 1, 100],
+        ['tick', 1, 100],
+        ['S', 1, 100],
+      ]);
+
+      // Reset stops the queued voices and rewinds the cursor; the next
+      // pump skips the expired beats instead of replaying them.
+      handle.play.mockClear();
+      audio.reset();
+      expect(handle.stop).toHaveBeenCalledTimes(1);
+      audio.pump(1201, ctx);
+      expect(handle.play).not.toHaveBeenCalled();
+
+      // A fresh nonfinal row: pump 13000 consumes the whole round
+      // silently, the history clears after it, pump 13100 lands the next
+      // count-in tick at 13200, the cursor rolls over, and pump 0 at the
+      // new elapsed finds nothing to catch up on.
+      audio.reset();
+      handle.play.mockClear();
+      audio.pump(13000, ctx);
+      handle.play.mockClear();
+      audio.pump(13100, ctx);
+      audio.pump(0, ctx);
+      expect(handle.play.mock.calls).toEqual([['tick', 1, 100]]);
+
+      // Dispose once: the guard keeps a second dispose from reaching the
+      // shared engine twice.
+      audio.dispose();
+      expect(handle.dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      mountSpy.mockRestore();
+      element.remove();
     }
   });
 });
