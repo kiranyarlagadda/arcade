@@ -485,3 +485,215 @@ describe('apogee ui shell', () => {
     expect(touchRun.frame).toEqual(keyboardRun.frame);
   });
 });
+
+describe('apogee ui sound', () => {
+  // APOGEE-10 fixtures: the real mountSound adapter driven through the
+  // shell, paired with a test-only AudioContext stub in the shape of
+  // test/audio.test.js. Every frequency setValueAtTime is recorded in
+  // order and every scheduled oscillator start/stop pair is captured, so
+  // the gate asserts the literal note sequence and the literal 80 ms
+  // envelope. sound.stop() cancels live voices with no argument, so only
+  // a scheduled stop completes a note.
+  const PointerEventCtor = globalThis.PointerEvent ?? MouseEvent;
+  const realAudioContext = globalThis.AudioContext;
+  const tap = () =>
+    new PointerEventCtor('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      pointerType: 'touch',
+      button: 0,
+      isPrimary: true,
+    });
+
+  const installAudioStub = () => {
+    const notes = [];
+    let contexts = 0;
+    let closes = 0;
+    const factory = vi.fn(() => {
+      contexts += 1;
+      return {
+        currentTime: 0,
+        state: 'running',
+        resume: vi.fn(async () => {}),
+        close: vi.fn(async () => {
+          closes += 1;
+        }),
+        createGain: () => ({
+          gain: {
+            setValueAtTime() {},
+            linearRampToValueAtTime() {},
+          },
+          connect() {},
+          disconnect() {},
+        }),
+        createOscillator: () => {
+          let hz = 0;
+          let startAt = 0;
+          return {
+            frequency: {
+              setValueAtTime(value) {
+                hz = value;
+              },
+              exponentialRampToValueAtTime() {},
+            },
+            connect() {},
+            start(at) {
+              startAt = at;
+            },
+            stop(at) {
+              if (at !== undefined) {
+                notes.push({ hz, ms: (at - startAt) * 1000 });
+              }
+            },
+          };
+        },
+      };
+    });
+    // The shared adapter news up the global AudioContext by default, so
+    // the stub has to be installed there for mountSound to construct it.
+    globalThis.AudioContext = function AudioContextStub() {
+      return factory();
+    };
+    return {
+      notes,
+      factory,
+      contextCount: () => contexts,
+      closeCount: () => closes,
+    };
+  };
+
+  let sceneSpy = null;
+
+  afterEach(() => {
+    if (sceneSpy) {
+      sceneSpy.mockRestore();
+    }
+    sceneSpy = null;
+    globalThis.requestAnimationFrame = realRequestAnimationFrame;
+    globalThis.cancelAnimationFrame = realCancelAnimationFrame;
+    globalThis.AudioContext = realAudioContext;
+    fakeFrames = [];
+  });
+
+  it('plays release pickup delivery then release fail across a live sound toggle', () => {
+    installFrameStubs();
+    const audio = installAudioStub();
+    sceneSpy = vi.spyOn(apogeeRender, 'scene');
+
+    const host = document.createElement('div');
+    host.tabIndex = 0;
+    document.body.append(host);
+    const game = create({ container: host, params: { sound: false }, element: host });
+    const canvas = host.querySelector('canvas');
+    expect(canvas).not.toBeNull();
+
+    // One tick per frame: 1000/60 ms folds exactly one simulation tick.
+    const FRAME_MS = 1000 / 60;
+    let time = 0;
+    const tick = () => {
+      time += FRAME_MS;
+      deliverFrame(time);
+    };
+    const last = () => sceneSpy.mock.calls.at(-1)[0];
+    const drawn = () => sceneSpy.mock.results.at(-1).value;
+    const frequencies = () => audio.notes.map((note) => note.hz);
+
+    // --- Start disabled: a gesture unlocks nothing, zero contexts. ---
+    expect(audio.contextCount()).toBe(0);
+    canvas.dispatchEvent(tap());
+    expect(audio.contextCount()).toBe(0);
+
+    // The start press winds the first arm; frame 0 is the wake frame and
+    // ninety unpressed ticks bring the courier to the tangent (k = 0).
+    deliverFrame(0);
+    for (let i = 0; i < 90; i += 1) {
+      tick();
+    }
+    expect(last().phase).toBe('orbit');
+    expect(last().age).toBe(90);
+
+    // --- Enable live; the center release gesture unlocks one context. ---
+    game.setParams({ sound: true });
+    canvas.dispatchEvent(tap());
+    expect(audio.contextCount()).toBe(1);
+
+    // The queued edge launches on the next tick: age 90 freezes k = 0 and
+    // the release note sounds. The run continues, so setParams never
+    // restarted the shift.
+    tick();
+    expect(last().phase).toBe('flight');
+    expect(last().f).toBe(0);
+    expect(last().k).toBe(0);
+    expect(last().age).toBe(90);
+    expect(frequencies()).toEqual([330]);
+
+    // --- No pickup for proximity at f=29: the courier is already inside
+    // the 24-unit saddle ring centred at (360, 160), but loaded is only
+    // sampled at f=30, so no pickup note has sounded yet. ---
+    for (let i = 0; i < 29; i += 1) {
+      tick();
+    }
+    expect(last().f).toBe(29);
+    expect(last().loaded).toBe(false);
+    const courier = drawn().courier;
+    expect(courier).not.toBeNull();
+    const dx = courier.x - 360;
+    const dy = courier.y - 160;
+    expect(dx * dx + dy * dy).toBeLessThan(576);
+    expect(frequencies()).toEqual([330]);
+
+    // f=30 snags the parcel; f=60 banks the delivery on leg 1.
+    tick();
+    expect(last().f).toBe(30);
+    expect(last().loaded).toBe(true);
+    expect(frequencies()).toEqual([330, 660]);
+    for (let i = 0; i < 30; i += 1) {
+      tick();
+    }
+    expect(last().phase).toBe('orbit');
+    expect(last().leg).toBe(1);
+    expect(last().age).toBe(0);
+    expect(frequencies()).toEqual([330, 660, 990]);
+
+    // --- The new age-zero orbit on BC: wait 103 (k = 13, just outside the
+    // ±12 short window), launch, and finish empty. ---
+    for (let i = 0; i < 103; i += 1) {
+      tick();
+    }
+    expect(last().age).toBe(103);
+    canvas.dispatchEvent(tap());
+    tick();
+    expect(last().phase).toBe('flight');
+    expect(last().f).toBe(0);
+    expect(last().k).toBe(13);
+    expect(frequencies()).toEqual([330, 660, 990, 330]);
+    for (let i = 0; i < 60; i += 1) {
+      tick();
+    }
+    expect(last().phase).toBe('orbit');
+    expect(last().misses).toBe(1);
+    expect(last().seals).toBe(2);
+    expect(frequencies()).toEqual([330, 660, 990, 330, 165]);
+    for (const note of audio.notes) {
+      expect(note.ms).toBeCloseTo(80, 6);
+    }
+
+    // --- Disable, then a full 720-tick LATE orbit adds no voice. ---
+    game.setParams({ sound: false });
+    for (let i = 0; i < 720; i += 1) {
+      tick();
+    }
+    expect(last().misses).toBe(2);
+    expect(last().seals).toBe(1);
+    expect(frequencies()).toEqual([330, 660, 990, 330, 165]);
+
+    // --- Repaint twice, then dispose twice: exactly one close. ---
+    tick();
+    tick();
+    game.dispose();
+    game.dispose();
+    expect(audio.closeCount()).toBe(1);
+
+    host.remove();
+  });
+});

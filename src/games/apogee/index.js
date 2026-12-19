@@ -8,6 +8,7 @@
 
 import { createClock } from './clock.js';
 import { draw, layout, scene } from './render.js';
+import { mountSound } from '../../audio/sound.js';
 
 /** Accessible instructions for the canvas, from the cabinet copy. */
 const INSTRUCTIONS =
@@ -55,6 +56,7 @@ export const meta = {
  *   pause: () => void,
  *   resume: () => void,
  *   restart: () => void,
+ *   setParams: (next: object) => void,
  *   dispose: () => void,
  * }}
  */
@@ -63,6 +65,11 @@ export function create({ container, params, element }) {
   let disposed = false;
   let layoutBox = null;
   let ctx = null;
+
+  // The shared score adapter owns every apogee note. It captures keydown
+  // and pointerdown on the host for unlock and stays silent until the
+  // player opts in through the sound param.
+  const sound = mountSound(element, 'apogee', params.sound);
 
   const style = document.createElement('style');
   style.textContent = STYLE;
@@ -92,12 +99,39 @@ export function create({ container, params, element }) {
     return Boolean(query && query.matches);
   };
 
+  // One cue per simulation step, derived from the transition alone: a
+  // launch leaves the rim, a saddle snag loads the parcel, a banked
+  // delivery advances the leg and a spent seal fails the transfer. The
+  // opening phases stay silent, and the final cue remains audible through
+  // results because only pause, restart and teardown stop the score.
+  const cue = (previous, current) => {
+    if (previous.phase === 'idle' || previous.phase === 'results') {
+      return;
+    }
+    if (previous.phase === 'orbit' && current.phase === 'flight') {
+      sound.play('release');
+      return;
+    }
+    if (current.phase === 'flight' && !previous.loaded && current.loaded) {
+      sound.play('pickup');
+      return;
+    }
+    if (current.leg > previous.leg) {
+      sound.play('delivery');
+      return;
+    }
+    if (current.misses > previous.misses) {
+      sound.play('fail');
+    }
+  };
+
   // A settlement writes its line to the live region; the same diff clears
   // it when a retry rewinds to a fresh shift.
   const onStep = (previous, current) => {
     if (current.receipt !== previous.receipt) {
       receipt.textContent = current.receipt;
     }
+    cue(previous, current);
   };
 
   const paint = () => {
@@ -180,6 +214,7 @@ export function create({ container, params, element }) {
     if (disposed) {
       return;
     }
+    sound.stop();
     clock.pause();
   };
 
@@ -194,6 +229,7 @@ export function create({ container, params, element }) {
     if (disposed) {
       return;
     }
+    sound.stop();
     clock.restart();
     receipt.textContent = '';
     paint();
@@ -210,14 +246,20 @@ export function create({ container, params, element }) {
       observer.disconnect();
     }
     clock.dispose();
+    sound.dispose();
     style.remove();
     canvas.remove();
     receipt.remove();
     host.classList.remove('apogee-host');
   };
 
+  // A live param change only retunes the score; the shift keeps running.
+  const setParams = (next) => {
+    sound.setEnabled(next.sound);
+  };
+
   // The idle frame is painted immediately, before any observed box arrives.
   paint();
 
-  return { pause, resume, restart, dispose };
+  return { pause, resume, restart, setParams, dispose };
 }
