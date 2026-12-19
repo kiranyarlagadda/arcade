@@ -30,6 +30,30 @@ vi.mock('../src/audio/sound.js', async (importOriginal) => {
 const createViewSpy = vi.mocked(createView);
 const mountSoundSpy = vi.mocked(mountSound);
 
+/** Every listener add and remove the wrapped prototype methods record. */
+let ledgerAdds = [];
+let ledgerRemoves = [];
+
+/**
+ * Matches every recorded addEventListener against a removeEventListener with
+ * the same target, type and listener function. An add with no matching remove
+ * is a leak; a removal aimed at the wrong target, type or function cannot
+ * cancel it out of the ledger the way an aggregate count can.
+ * @param {string} label names the cycle or scenario for the failure message
+ */
+function expectListenerLedger(label) {
+  const pending = ledgerAdds.slice();
+  for (const remove of ledgerRemoves) {
+    const index = pending.findIndex((entry) => entry.target === remove.target
+      && entry.type === remove.type
+      && entry.listener === remove.listener);
+    if (index >= 0) {
+      pending.splice(index, 1);
+    }
+  }
+  expect(pending, `unremoved listeners after ${label}`).toEqual([]);
+}
+
 /** The schema defaults the mounts start from, templated from meta.params. */
 const PARAMS = {
   mode: meta.params.mode.default,
@@ -67,21 +91,30 @@ describe('volley disposal', () => {
   let queued;
   let nextId;
   let soundDisposals;
+  let originalGetContext;
+  let originalAudioContext;
 
   beforeEach(() => {
     counts = { listeners: 0, timeouts: 0, raf: 0, resizeObservers: 0 };
     soundDisposals = 0;
+    ledgerAdds = [];
+    ledgerRemoves = [];
 
     originalAddEventListener = EventTarget.prototype.addEventListener;
     originalRemoveEventListener = EventTarget.prototype.removeEventListener;
-    EventTarget.prototype.addEventListener = function (...args) {
+    EventTarget.prototype.addEventListener = function (type, listener, ...rest) {
       counts.listeners++;
-      return originalAddEventListener.apply(this, args);
+      ledgerAdds.push({ target: this, type, listener });
+      return originalAddEventListener.apply(this, [type, listener, ...rest]);
     };
-    EventTarget.prototype.removeEventListener = function (...args) {
+    EventTarget.prototype.removeEventListener = function (type, listener, ...rest) {
       counts.listeners--;
-      return originalRemoveEventListener.apply(this, args);
+      ledgerRemoves.push({ target: this, type, listener });
+      return originalRemoveEventListener.apply(this, [type, listener, ...rest]);
     };
+
+    originalGetContext = HTMLCanvasElement.prototype.getContext;
+    originalAudioContext = globalThis.AudioContext;
 
     originalSetTimeout = globalThis.setTimeout;
     originalClearTimeout = globalThis.clearTimeout;
@@ -136,6 +169,12 @@ describe('volley disposal', () => {
     window.requestAnimationFrame = originalRAF;
     window.cancelAnimationFrame = originalCAF;
     globalThis.ResizeObserver = OriginalResizeObserver;
+    HTMLCanvasElement.prototype.getContext = originalGetContext;
+    if (originalAudioContext === undefined) {
+      delete globalThis.AudioContext;
+    } else {
+      globalThis.AudioContext = originalAudioContext;
+    }
     createViewSpy.mockRestore();
     mountSoundSpy.mockRestore();
     document.body.replaceChildren();
@@ -238,6 +277,11 @@ describe('volley disposal', () => {
       element.removeEventListener('game-state', onState);
       element.remove();
       container.remove();
+
+      // --- every listener this cycle added finds its own removal again, so
+      // a removal aimed at the wrong type, target or function cannot cancel
+      // a leak out of the ledger
+      expectListenerLedger(`cycle ${cycle}`);
     }
 
     expect(counts.listeners).toBe(0);
@@ -246,5 +290,82 @@ describe('volley disposal', () => {
     expect(counts.resizeObservers).toBe(0);
     expect(document.querySelectorAll('canvas').length).toBe(0);
     expect(soundDisposals).toBe(50);
+  });
+
+  it('mounts, plays and disposes when the canvas hands back no context and AudioContext is unavailable', () => {
+    // --- the canvas context is missing and the audio constructor is gone
+    HTMLCanvasElement.prototype.getContext = () => null;
+    delete globalThis.AudioContext;
+
+    const container = document.createElement('div');
+    const element = document.createElement('div');
+    element.tabIndex = 0;
+    document.body.append(container, element);
+
+    /** @type {Array<Record<string, unknown>>} */
+    const states = [];
+    const onState = (event) => {
+      states.push(event.detail);
+    };
+    element.addEventListener('game-state', onState);
+
+    const game = create({ container, params: PARAMS, element });
+    const drawSpy = createViewSpy.mock.results.at(-1).value.draw;
+    const canvas = container.querySelector('canvas');
+    const soundButton = container.querySelector('[data-action="sound"]');
+    const serveButton = container.querySelector('[data-action="serve"]');
+    expect(canvas).not.toBeNull();
+    expect(states.map((entry) => entry.state)).toEqual(['idle']);
+    expect(soundButton.textContent).toBe('Off');
+    expect(soundButton.getAttribute('aria-pressed')).toBe('false');
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 600, height: 400 });
+    game.resize();
+
+    // --- serve counts down even though no frame can ever be painted: the
+    // lazy context lookup lands on null and the painter skips the frame
+    serveButton.click();
+    expect(queued).toHaveLength(1);
+    const pump = (at) => {
+      const entry = queued.shift();
+      expect(entry).toBeDefined();
+      counts.raf--;
+      entry.callback(at);
+    };
+    pump(0);
+    pump(50);
+    expect(states.map((entry) => entry.state)).toEqual(['idle', 'countdown']);
+    expect(drawSpy.mock.calls.at(-1)[0].countdown).toBe(57);
+
+    // --- the sound button enables with the audio constructor gone: the
+    // unlock factory throws into its own catch and the mount carries on
+    expect(() => soundButton.click()).not.toThrow();
+    expect(soundButton.textContent).toBe('On');
+    expect(soundButton.getAttribute('aria-pressed')).toBe('true');
+
+    // --- a keydown still reaches the surface: the capture unlock listener
+    // the real sound mount added tries the dead constructor and stays quiet
+    expect(() => element.dispatchEvent(key('keydown', 'p'))).not.toThrow();
+    expect([states.at(-1).state, queued.length]).toEqual(['paused', 0]);
+
+    // --- dispose leaves the ledger balanced and the page clean
+    game.dispose();
+    expect(queued).toHaveLength(0);
+    expect(container.firstElementChild).toBeNull();
+    expect(counts.raf).toBe(0);
+    expect(counts.resizeObservers).toBe(0);
+
+    // --- late gestures find the guard closed and open no new listener
+    const addsBefore = ledgerAdds.length;
+    expect(() => {
+      serveButton.click();
+      soundButton.click();
+      element.dispatchEvent(key('keydown', 'p'));
+    }).not.toThrow();
+    expect(ledgerAdds.length).toBe(addsBefore);
+
+    element.removeEventListener('game-state', onState);
+    element.remove();
+    container.remove();
+    expectListenerLedger('degraded mount');
   });
 });
