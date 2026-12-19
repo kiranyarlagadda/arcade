@@ -1,6 +1,6 @@
 {
   "name": "arcade",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Browser games, each one a drop-in custom element: <arcade-game name=\"aim\">",
   "type": "module",
   "license": "MIT",
