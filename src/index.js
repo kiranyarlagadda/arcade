@@ -26,4 +26,5 @@ export const GAME_INFO = {
   switchyard: { title: 'Switchyard', tag: 'strategy', blurb: 'Flip the points, dispatch tiny night trains and keep one block clear until dawn.' },
   undertow: { title: 'Undertow', tag: 'survival', blurb: 'I dive for living lights and gamble my last breath on one more catch.' },
   echo: { title: 'Echo Orchard', tag: 'rhythm', blurb: 'Four birds sing a pattern. Tap it back, silences and all, to ripen the orchard.' },
+  drift: { title: 'Dusk Drift', tag: 'racing', blurb: 'I slide through eight gates on the salt flats and chase my best ghost.' },
 };

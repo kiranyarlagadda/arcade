@@ -80,6 +80,7 @@ export const GAMES = {
   switchyard: () => import('./games/switchyard.js'),
   undertow: () => import('./games/undertow.js'),
   echo: () => import('./games/echo.js'),
+  drift: () => import('./games/drift.js'),
 };
 
 export const GAME_NAMES = Object.keys(GAMES);
