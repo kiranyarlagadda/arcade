@@ -1,6 +1,7 @@
 /**
- * Echo Orchard pure rules: the fixed call rows, tempo constants and the
- * round-phase partition. No clocks, DOM, storage or randomness live here.
+ * Echo Orchard pure rules: the fixed call rows, tempo constants, the
+ * round-phase partition and the calibration estimator. No clocks, DOM,
+ * storage or randomness live here.
  *
  * @module games/echo/rules
  */
@@ -49,4 +50,35 @@ export function phaseAt(t, P) {
   if (pulse < 20) return 'answer';
   if (pulse < 22) return 'review';
   return 'end';
+}
+
+/**
+ * Calibration estimator over raw elapsed milliseconds in dispatch
+ * order, independent of mode and any saved correction. Each tap maps
+ * to the nearest flash center among 1200 + 600i for i in 0…7; only
+ * the first tap within ±220 ms of a center counts, so a duplicate
+ * can never replace an earlier eligible sample. With at least six
+ * distinct centers the candidate is the median of the signed
+ * differences, rounded and clamped to ±90 ms. Pure: no mutation, no
+ * persistence.
+ *
+ * @param {readonly number[]} times Raw elapsed integer milliseconds.
+ * @returns {{count:number,candidate:number|null}} Sample count and the
+ *   clamped median correction, or null below six samples.
+ */
+export function calibrate(times) {
+  const samples = new Map();
+  for (const t of times) {
+    const i = Math.round((t - 1200) / 600);
+    const d = t - (1200 + 600 * i);
+    if (i >= 0 && i < 8 && Math.abs(d) <= 220 && !samples.has(i)) {
+      samples.set(i, d);
+    }
+  }
+  const a = [...samples.values()].sort((x, y) => x - y);
+  const n = a.length;
+  if (n < 6) return { count: n, candidate: null };
+  const m = (a[Math.floor((n - 1) / 2)] + a[Math.floor(n / 2)]) / 2;
+  const candidate = Math.min(90, Math.max(-90, Math.round(m))) || 0;
+  return { count: n, candidate };
 }

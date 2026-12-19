@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ROWS, TEMPOS, phaseAt } from '../src/games/echo/rules.js';
+import { ROWS, TEMPOS, calibrate, phaseAt } from '../src/games/echo/rules.js';
 
 describe('echo rules', () => {
   it('ECHO-01 partitions both orchards without drift', () => {
@@ -51,5 +51,41 @@ describe('echo rules', () => {
     // Whole-run durations: 8 rounds × 22 pulses at each tempo.
     expect(8 * 22 * TEMPOS.grove.P).toBe(105600);
     expect(8 * 22 * TEMPOS.dusk.P).toBe(73920);
+  });
+
+  it('ECHO-02 keeps the first eligible tap per flash', () => {
+    // Start empty: the first seven inputs alone fall one sample short.
+    expect(calibrate([979, 980, 1200, 1770, 2410, 3021, 3680])).toEqual({
+      count: 5,
+      candidate: null,
+    });
+
+    // Full dispatch order. 979 lands 221 ms before center 0 and is
+    // rejected; 980 anchors center 0 at −220; the centered 1200
+    // duplicate cannot replace it. Deltas: −220, −30, 10, 21, 80, 220.
+    // Median (10 + 21) / 2 = 15.5 rounds to +16.
+    expect(
+      calibrate([979, 980, 1200, 1770, 2410, 3021, 3680, 4420, 5021, 6000]),
+    ).toEqual({ count: 6, candidate: 16 });
+
+    // Six centers from 1200 spaced 600 with uniform +150 errors:
+    // median +150 clamps to +90.
+    expect(calibrate([1350, 1950, 2550, 3150, 3750, 4350])).toEqual({
+      count: 6,
+      candidate: 90,
+    });
+
+    // The same centers with independent uniform −150 errors clamp to −90.
+    expect(calibrate([1050, 1650, 2250, 2850, 3450, 4050])).toEqual({
+      count: 6,
+      candidate: -90,
+    });
+
+    // Errors −21, −20, −16, −15, 0, 1: the median pair averages to
+    // −15.5, which Math.round carries to −15, not −16.
+    expect(calibrate([1179, 1780, 2384, 2985, 3600, 4201])).toEqual({
+      count: 6,
+      candidate: -15,
+    });
   });
 });
