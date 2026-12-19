@@ -99,6 +99,82 @@ export function create({ container, params, element }) {
     return Boolean(query && query.matches);
   };
 
+  // --- Publish lifecycle ---
+  // Public state is idle, running, paused or results: orbit and flight both
+  // surface as running. The mount starts idle silently, every later
+  // transition dedupes against the published state, and game-ready stays
+  // the host's to dispatch. best is this mount's session maximum score,
+  // retained across retries and restarts.
+  let publicState = 'idle';
+  let paused = false;
+  let best = 0;
+  let resultSent = false;
+
+  const publishState = (next) => {
+    if (disposed || publicState === next) {
+      return;
+    }
+    publicState = next;
+    host.dispatchEvent(new CustomEvent('game-state', {
+      detail: { state: next },
+      bubbles: true,
+      composed: true,
+    }));
+  };
+
+  const phaseFor = (phase) => (phase === 'orbit' || phase === 'flight' ? 'running' : phase);
+
+  // The first transition into results of a run snapshots its stats, folds
+  // the score into the session best and announces exactly once. The
+  // game-state dispatch runs before the game-result dispatch, and either
+  // listener may dispose this mount or restart the shift synchronously:
+  // the clock's generation guard stops any further frame work, and the
+  // result announcement below rechecks the mount and the run before it
+  // fires.
+  const finish = (current) => {
+    resultSent = true;
+    best = Math.max(best, current.score);
+    publishState('results');
+    // That dispatch runs listener code synchronously: a restart clears
+    // this run's latch, and disposal ends the mount. Either way the run
+    // that just ended announces nothing further.
+    if (disposed || !resultSent) {
+      return;
+    }
+    host.dispatchEvent(new CustomEvent('game-result', {
+      detail: {
+        name: 'apogee',
+        mode: 'route',
+        stats: {
+          score: current.score,
+          delivered: current.leg,
+          longest: current.longest,
+          misses: current.misses,
+        },
+        best,
+      },
+      bubbles: true,
+      composed: true,
+    }));
+  };
+
+  const transition = (previous, current) => {
+    if (disposed) {
+      return;
+    }
+    if (current.phase === 'results') {
+      if (!resultSent) {
+        finish(current);
+      }
+      return;
+    }
+    // A fresh shift from idle or results re-arms the next result snapshot.
+    if (resultSent && (previous.phase === 'idle' || previous.phase === 'results')) {
+      resultSent = false;
+    }
+    publishState(phaseFor(current.phase));
+  };
+
   // One cue per simulation step, derived from the transition alone: a
   // launch leaves the rim, a saddle snag loads the parcel, a banked
   // delivery advances the leg and a spent seal fails the transfer. The
@@ -132,6 +208,7 @@ export function create({ container, params, element }) {
       receipt.textContent = current.receipt;
     }
     cue(previous, current);
+    transition(previous, current);
   };
 
   const paint = () => {
@@ -210,28 +287,43 @@ export function create({ container, params, element }) {
   host.addEventListener('keydown', onKey);
   canvas.addEventListener('pointerdown', onPointer);
 
+  // Pause freezes active play once: the clock cancels its frame and clears
+  // the queued edge, and the latch makes a second call dedupe.
   const pause = () => {
-    if (disposed) {
+    if (disposed || paused || publicState !== 'running') {
       return;
     }
+    paused = true;
     sound.stop();
     clock.pause();
+    publishState('paused');
   };
 
+  // Resume lifts the latch and resets the clock's baseline, so no
+  // suspended time is folded. A restart while paused leaves the shift
+  // idle, so the published state follows the rules phase.
   const resume = () => {
-    if (disposed) {
+    if (disposed || !paused) {
       return;
     }
+    paused = false;
     clock.resume();
+    publishState(phaseFor(clock.read().phase));
   };
 
+  // Restart clears the shift to idle even under a held host pause; the
+  // clock keeps its pause latch, so input stays blocked until resume.
   const restart = () => {
     if (disposed) {
       return;
     }
+    // Ending the run disarms its result latch, so a result announcement
+    // already in flight from the results dispatch goes quiet.
+    resultSent = false;
     sound.stop();
     clock.restart();
     receipt.textContent = '';
+    publishState('idle');
     paint();
   };
 
@@ -255,6 +347,9 @@ export function create({ container, params, element }) {
 
   // A live param change only retunes the score; the shift keeps running.
   const setParams = (next) => {
+    if (disposed) {
+      return;
+    }
     sound.setEnabled(next.sound);
   };
 

@@ -484,6 +484,352 @@ describe('apogee ui shell', () => {
     expect(touchRun.receiptText).toBe('PAID 150');
     expect(touchRun.frame).toEqual(keyboardRun.frame);
   });
+
+  it('reports one paid shift and keeps best through a zero score retry', () => {
+    installFrameStubs();
+    globalThis.ResizeObserver = FakeResizeObserver;
+    observers.length = 0;
+    sceneSpy = vi.spyOn(apogeeRender, 'scene');
+
+    const host = document.createElement('div');
+    host.tabIndex = 0;
+    document.body.append(host);
+    const game = create({ container: host, params: { sound: false }, element: host });
+    const canvas = host.querySelector('canvas');
+    expect(canvas).not.toBeNull();
+
+    // Capture every lifecycle dispatch: the state details in order, the
+    // result details in order, and the game-ready count. The cartridge
+    // never dispatches game-ready; the host owns that flag.
+    const stateEvents = [];
+    const resultEvents = [];
+    let readyCount = 0;
+    host.addEventListener('game-state', (event) => stateEvents.push(event));
+    host.addEventListener('game-result', (event) => resultEvents.push(event));
+    host.addEventListener('game-ready', () => {
+      readyCount += 1;
+    });
+
+    const observer = observers.at(-1);
+    expect(observer.targets).toEqual([host]);
+    observer.callback([{ contentRect: { width: 720, height: 480 } }]);
+
+    const last = () => sceneSpy.mock.calls.at(-1)[0];
+    const states = () => stateEvents.map((event) => event.detail);
+    // One tick per frame: 1000/60 ms folds exactly one simulation tick.
+    const FRAME_MS = 1000 / 60;
+    let time = 0;
+    const tick = () => {
+      time += FRAME_MS;
+      deliverFrame(time);
+    };
+
+    // --- The mount stays silently idle: no event before any input. ---
+    expect(states()).toEqual([]);
+    expect(fakeFrames.length).toBe(0);
+
+    // --- Start: the focused host's Space winds the first arm. ---
+    host.focus();
+    expect(document.activeElement).toBe(host);
+    host.dispatchEvent(keyEvent({ key: ' ' }));
+    expect(fakeFrames.length).toBe(1);
+    deliverFrame(0);
+    expect(last().phase).toBe('orbit');
+    expect(last().age).toBe(0);
+    expect(states()).toEqual([{ state: 'running' }]);
+
+    // --- Wind to the tangent: ninety unpressed ticks reach age 90. ---
+    for (let i = 0; i < 90; i += 1) {
+      tick();
+    }
+    expect(last().phase).toBe('orbit');
+    expect(last().age).toBe(90);
+
+    // --- Launch at age 90: one focused Space freezes k = 0 at f = 0. ---
+    host.dispatchEvent(keyEvent({ key: ' ' }));
+    tick();
+    expect(last().phase).toBe('flight');
+    expect(last().f).toBe(0);
+    expect(last().k).toBe(0);
+    // orbit and flight are both running: the release adds no duplicate.
+    expect(states()).toEqual([{ state: 'running' }]);
+
+    // --- Twenty-nine unpressed flight ticks reach f = 29 unloaded. ---
+    for (let i = 0; i < 29; i += 1) {
+      tick();
+    }
+    expect(last().f).toBe(29);
+    expect(last().loaded).toBe(false);
+
+    // --- Pause twice at f = 29: one paused event; the second dedupes. ---
+    game.pause();
+    game.pause();
+    expect(states()).toEqual([{ state: 'running' }, { state: 'paused' }]);
+    // The pause cancels the outstanding frame and clears input.
+    expect(fakeFrames.length).toBe(0);
+    host.dispatchEvent(keyEvent({ key: ' ' }));
+    expect(fakeFrames.length).toBe(0);
+    expect(states().length).toBe(2);
+
+    // --- Resume twice: one running event; the second dedupes. ---
+    game.resume();
+    game.resume();
+    expect(states()).toEqual([
+      { state: 'running' },
+      { state: 'paused' },
+      { state: 'running' },
+    ]);
+
+    // --- Advance one tick: the wake frame is the baseline (suspended time
+    // is discarded, so f stays 29), and the next frame folds exactly one
+    // tick, snagging the saddle at f = 30. ---
+    tick();
+    expect(last().f).toBe(29);
+    expect(last().phase).toBe('flight');
+    tick();
+    expect(last().f).toBe(30);
+    expect(last().loaded).toBe(true);
+
+    // --- Finish the flight: thirty more unpressed ticks bank the delivery. ---
+    for (let i = 0; i < 30; i += 1) {
+      tick();
+    }
+    expect(last().phase).toBe('orbit');
+    expect(last().leg).toBe(1);
+    expect(last().age).toBe(0);
+    expect(last().score).toBe(150);
+    expect(last().chain).toBe(1);
+    expect(last().longest).toBe(1);
+
+    // --- Wait 2160 unpressed ticks: legs 1-3 are West Loop (P = 360), so
+    // each arm expires LATE at 2P = 720 ticks and the third expiry with its
+    // spent third seal ends the shift. ---
+    for (let i = 0; i < 2160; i += 1) {
+      tick();
+    }
+    expect(last().phase).toBe('results');
+    expect(last().score).toBe(150);
+    expect(last().leg).toBe(1);
+    expect(last().longest).toBe(1);
+    expect(last().misses).toBe(3);
+    expect(last().seals).toBe(0);
+
+    // The full published sequence and the single result of the run.
+    expect(states()).toEqual([
+      { state: 'running' },
+      { state: 'paused' },
+      { state: 'running' },
+      { state: 'results' },
+    ]);
+    expect(resultEvents.length).toBe(1);
+    expect(resultEvents[0].detail).toEqual({
+      name: 'apogee',
+      mode: 'route',
+      stats: { score: 150, delivered: 1, longest: 1, misses: 3 },
+      best: 150,
+    });
+    // Both event flags on every dispatch, and never a game-ready.
+    for (const event of [...stateEvents, ...resultEvents]) {
+      expect(event.bubbles).toBe(true);
+      expect(event.composed).toBe(true);
+    }
+    expect(readyCount).toBe(0);
+    // Results stay quiescent: no frame is scheduled.
+    expect(fakeFrames.length).toBe(0);
+
+    // --- Resize on results repaints but never duplicates the result. ---
+    observer.callback([{ contentRect: { width: 640, height: 480 } }]);
+    expect(resultEvents.length).toBe(1);
+    expect(states().length).toBe(4);
+    expect(fakeFrames.length).toBe(0);
+
+    // --- Retry once: a primary tap on the canvas wakes a fresh shift. ---
+    canvas.dispatchEvent(pointerEvent({ pointerType: 'touch', button: 0, isPrimary: true }));
+    expect(fakeFrames.length).toBe(1);
+    tick();
+    expect(last().phase).toBe('orbit');
+    expect(last().leg).toBe(0);
+    expect(last().age).toBe(0);
+    expect(last().score).toBe(0);
+    expect(states().at(-1)).toEqual({ state: 'running' });
+    // The next orbit frame stays queued as the stale callback below.
+    const staleFrame = fakeFrames[0].callback;
+
+    // --- 2160 unpressed ticks expire legs 0-2 (all West, 2P = 720 each). ---
+    for (let i = 0; i < 2160; i += 1) {
+      tick();
+    }
+    expect(last().phase).toBe('results');
+    expect(resultEvents.length).toBe(2);
+    // The zero-score retry keeps the session best from the first run.
+    expect(resultEvents[1].detail).toEqual({
+      name: 'apogee',
+      mode: 'route',
+      stats: { score: 0, delivered: 0, longest: 0, misses: 3 },
+      best: 150,
+    });
+    expect(states().length).toBe(6);
+    expect(states().at(-1)).toEqual({ state: 'results' });
+    expect(fakeFrames.length).toBe(0);
+
+    // --- Restart clears to idle; disposal guards the stale frame. ---
+    game.restart();
+    expect(states().at(-1)).toEqual({ state: 'idle' });
+    expect(states().length).toBe(7);
+    expect(fakeFrames.length).toBe(0);
+    const stateCountAfterRestart = states().length;
+    game.dispose();
+    game.dispose();
+    staleFrame(time + FRAME_MS);
+    expect(states().length).toBe(stateCountAfterRestart);
+    expect(resultEvents.length).toBe(2);
+    expect(readyCount).toBe(0);
+    expect(fakeFrames.length).toBe(0);
+    host.remove();
+
+    // --- A listener that restarts from inside the results dispatch: the
+    // restarted shift owes no result, so the ended run announces none. ---
+    const restartHost = document.createElement('div');
+    restartHost.tabIndex = 0;
+    document.body.append(restartHost);
+    const restartGame = create({ container: restartHost, params: { sound: false }, element: restartHost });
+    const restartCanvas = restartHost.querySelector('canvas');
+    const restartStates = [];
+    let restartResults = 0;
+    let restarted = false;
+    restartHost.addEventListener('game-state', (event) => {
+      restartStates.push(event.detail);
+      if (!restarted && event.detail.state === 'results') {
+        restarted = true;
+        restartGame.restart();
+      }
+    });
+    restartHost.addEventListener('game-result', () => {
+      restartResults += 1;
+    });
+    observers.at(-1).callback([{ contentRect: { width: 720, height: 480 } }]);
+    restartCanvas.dispatchEvent(pointerEvent({ pointerType: 'touch', button: 0, isPrimary: true }));
+    tick();
+    expect(last().phase).toBe('orbit');
+    // Three West expiries (2P = 720 ticks each) end the shift.
+    for (let i = 0; i < 2160; i += 1) {
+      tick();
+    }
+    // The results state published, the listener restarted the shift to
+    // idle from inside that dispatch, and no result followed.
+    expect(restartStates).toEqual([
+      { state: 'running' },
+      { state: 'results' },
+      { state: 'idle' },
+    ]);
+    expect(restartResults).toBe(0);
+    expect(last().phase).toBe('idle');
+    expect(fakeFrames.length).toBe(0);
+    restartGame.dispose();
+    restartHost.remove();
+
+    // --- A listener that disposes from inside the results dispatch: the
+    // mount is gone before the run's result can be announced. ---
+    const disposeHost = document.createElement('div');
+    disposeHost.tabIndex = 0;
+    document.body.append(disposeHost);
+    const disposeGame = create({ container: disposeHost, params: { sound: false }, element: disposeHost });
+    const disposeCanvas = disposeHost.querySelector('canvas');
+    const disposeStates = [];
+    let disposeResults = 0;
+    let disposedOnce = false;
+    disposeHost.addEventListener('game-state', (event) => {
+      disposeStates.push(event.detail);
+      if (!disposedOnce && event.detail.state === 'results') {
+        disposedOnce = true;
+        disposeGame.dispose();
+      }
+    });
+    disposeHost.addEventListener('game-result', () => {
+      disposeResults += 1;
+    });
+    observers.at(-1).callback([{ contentRect: { width: 720, height: 480 } }]);
+    disposeCanvas.dispatchEvent(pointerEvent({ pointerType: 'touch', button: 0, isPrimary: true }));
+    tick();
+    expect(last().phase).toBe('orbit');
+    for (let i = 0; i < 2160; i += 1) {
+      tick();
+    }
+    // The results state published, the listener disposed the mount from
+    // inside that dispatch, and no result followed.
+    expect(disposeStates).toEqual([
+      { state: 'running' },
+      { state: 'results' },
+    ]);
+    expect(disposeResults).toBe(0);
+    expect(fakeFrames.length).toBe(0);
+    disposeHost.remove();
+  });
+
+  it('clears to idle on restart while paused and blocks input until resume', () => {
+    installFrameStubs();
+    globalThis.ResizeObserver = FakeResizeObserver;
+    observers.length = 0;
+    sceneSpy = vi.spyOn(apogeeRender, 'scene');
+
+    const host = document.createElement('div');
+    host.tabIndex = 0;
+    document.body.append(host);
+    const game = create({ container: host, params: { sound: false }, element: host });
+
+    const states = [];
+    host.addEventListener('game-state', (event) => states.push(event.detail));
+
+    const observer = observers.at(-1);
+    observer.callback([{ contentRect: { width: 720, height: 480 } }]);
+    const last = () => sceneSpy.mock.calls.at(-1)[0];
+    const FRAME_MS = 1000 / 60;
+    let time = 0;
+    const tick = () => {
+      time += FRAME_MS;
+      deliverFrame(time);
+    };
+
+    // Start a shift, wind a few ticks, then pause it.
+    host.focus();
+    host.dispatchEvent(keyEvent({ key: ' ' }));
+    deliverFrame(0);
+    for (let i = 0; i < 10; i += 1) {
+      tick();
+    }
+    expect(last().phase).toBe('orbit');
+    expect(last().age).toBe(10);
+    game.pause();
+    expect(states).toEqual([{ state: 'running' }, { state: 'paused' }]);
+
+    // --- Restart while paused clears to idle and keeps input blocked. ---
+    game.restart();
+    expect(states).toEqual([{ state: 'running' }, { state: 'paused' }, { state: 'idle' }]);
+    expect(fakeFrames.length).toBe(0);
+    host.dispatchEvent(keyEvent({ key: ' ' }));
+    expect(fakeFrames.length).toBe(0);
+    expect(states.length).toBe(3);
+
+    // --- Resume unblocks input; idle stays quiescent with no duplicate. ---
+    game.resume();
+    expect(states.length).toBe(3);
+    // The wake frame folds zero elapsed time and idle schedules no frame.
+    tick();
+    expect(last().phase).toBe('idle');
+    expect(fakeFrames.length).toBe(0);
+
+    // --- The next press starts a fresh shift. ---
+    host.dispatchEvent(keyEvent({ key: ' ' }));
+    expect(fakeFrames.length).toBe(1);
+    tick();
+    expect(last().phase).toBe('orbit');
+    expect(last().leg).toBe(0);
+    expect(last().age).toBe(0);
+    expect(states.at(-1)).toEqual({ state: 'running' });
+
+    game.dispose();
+    host.remove();
+  });
 });
 
 describe('apogee ui sound', () => {
