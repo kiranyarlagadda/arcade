@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { CHARTS, cellIndex, chart, species } from '../src/games/undertow/charts.js';
 import { forecast, move } from '../src/games/undertow/motion.js';
-import { cargo, collect, initial, launch, settle } from '../src/games/undertow/rules.js';
+import { cargo, collect, initial, launch, settle, step } from '../src/games/undertow/rules.js';
 
 it('UNDERTOW-01 preserves chart slots and fresh deck records', () => {
   // Two fresh deck records: distinct objects, each equal to the literal deck state.
@@ -184,4 +184,70 @@ it('UNDERTOW-04 settles once and advances only on fresh launch', () => {
   expect(emptyReceipt.phase).toBe('receipt');
   expect(emptyReceipt.lastAward).toBe(0);
   expect([emptyReceipt.bank, emptyReceipt.landed, emptyReceipt.returns]).toEqual([128, 2, 2]);
+});
+
+it('UNDERTOW-05 grants the hatch priority and retains fatal catches', () => {
+  // The launch forces its own Down: a requested Up at tick 0 still swims
+  // out of hatch 40 into 41 on tick one, costing the single mark of air.
+  const launched = Object.freeze(launch(initial()));
+  const first = step(launched, 'U');
+  expect([first.phase, first.x, first.y, first.tick, first.air]).toEqual(['wet', 4, 1, 1, 31]);
+  expect(launched).toEqual({ phase: 'wet', dive: 1, x: 4, y: 0, tick: 0, air: 32, taken: 0, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+
+  // Tick 2 at 41 with six air and an empty mask, Down: the swim crosses the
+  // pearl at 42 and the pulse carries into 52, so that chamber is passed and
+  // never taken. The stored column and row are the drifted pair, not the
+  // swim's intermediate 42.
+  const passIn = Object.freeze({ phase: 'wet', dive: 1, x: 4, y: 1, tick: 2, air: 6, taken: 0, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const passed = step(passIn, 'D');
+  expect(passed).toEqual({ phase: 'wet', dive: 1, x: 5, y: 2, tick: 3, air: 5, taken: 0, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  expect(passIn).toEqual({ phase: 'wet', dive: 1, x: 4, y: 1, tick: 2, air: 6, taken: 0, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+
+  // Tick 12 at 41 with one air and mask 3, Up: the swim reaches hatch 40 on
+  // the last mark, so the hatch settles ahead of any loss. 70 base plus 10
+  // pairs plus no air bonus banks 80, and the tank stays at zero.
+  const hatchIn = Object.freeze({ phase: 'wet', dive: 1, x: 4, y: 1, tick: 12, air: 1, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const hatched = step(hatchIn, 'U');
+  expect([hatched.phase, hatched.x, hatched.y, hatched.air, hatched.bank]).toEqual(['receipt', 4, 0, 0, 80]);
+  expect([hatched.lastAward, hatched.landed, hatched.returns, hatched.taken, hatched.dive]).toEqual([80, 2, 1, 3, 1]);
+  expect(hatchIn).toEqual({ phase: 'wet', dive: 1, x: 4, y: 1, tick: 12, air: 1, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+
+  // The same stroke at 51 strikes the ice above slack row 1 and stays put,
+  // so the depleted mark ends the expedition lost at 51 with the bank and
+  // the held mask untouched.
+  const iceIn = Object.freeze({ phase: 'wet', dive: 1, x: 5, y: 1, tick: 12, air: 1, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const iced = step(iceIn, 'U');
+  expect([iced.phase, iced.x, iced.y, iced.air, iced.bank, iced.taken]).toEqual(['lost', 5, 1, 0, 0, 3]);
+  expect(iceIn).toEqual({ phase: 'wet', dive: 1, x: 5, y: 1, tick: 12, air: 1, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+
+  // Tick 5 at 55 with mask 3, Down: the deep pulse pushes into 46 and the
+  // third chamber pressurizes. Starting from four air the press empties the
+  // tank; starting from one air the ordinary depletion empties it first and
+  // the catch is still recorded. Both end lost at 46 on tick 6, mask 7,
+  // with no air left.
+  const catchIn = Object.freeze({ phase: 'wet', dive: 1, x: 5, y: 5, tick: 5, air: 4, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const pressed = step(catchIn, 'D');
+  expect([pressed.phase, pressed.x, pressed.y, pressed.tick, pressed.taken, pressed.air]).toEqual(['lost', 4, 6, 6, 7, 0]);
+  const depletedIn = Object.freeze({ phase: 'wet', dive: 1, x: 5, y: 5, tick: 5, air: 1, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const depleted = step(depletedIn, 'D');
+  expect([depleted.phase, depleted.x, depleted.y, depleted.tick, depleted.taken, depleted.air]).toEqual(['lost', 4, 6, 6, 7, 0]);
+  expect(catchIn).toEqual({ phase: 'wet', dive: 1, x: 5, y: 5, tick: 5, air: 4, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  expect(depletedIn).toEqual({ phase: 'wet', dive: 1, x: 5, y: 5, tick: 5, air: 1, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+
+  // Nothing underwater ever settles: every depleted stroke below the hatch
+  // ends lost and banks, lands and returns nothing, while the hatch stroke
+  // above is the only one that reaches a receipt.
+  expect([iced.landed, iced.returns, iced.bank]).toEqual([0, 0, 0]);
+  expect([pressed.landed, pressed.returns, pressed.bank]).toEqual([0, 0, 0]);
+  expect([depleted.landed, depleted.returns, depleted.bank]).toEqual([0, 0, 0]);
+  expect([hatched.landed, hatched.returns, hatched.bank]).toEqual([2, 1, 80]);
+
+  // Non-wet calls are rejected by identity: the deck, the receipt, the loss
+  // and a finished expedition each hand back the very record they were given.
+  const deck = Object.freeze(initial());
+  const done = Object.freeze({ phase: 'complete', dive: 3, x: 4, y: 0, tick: 9, air: 4, taken: 127, bank: 1062, landed: 10, returns: 3, lastAward: 288 });
+  expect(step(deck, 'D')).toBe(deck);
+  expect(step(hatched, 'D')).toBe(hatched);
+  expect(step(iced, 'D')).toBe(iced);
+  expect(step(done, 'D')).toBe(done);
 });

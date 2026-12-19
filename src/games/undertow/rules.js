@@ -5,6 +5,7 @@
  */
 
 import { cellIndex, chart, species } from './charts.js';
+import { move } from './motion.js';
 
 /**
  * @typedef {object} State
@@ -130,4 +131,26 @@ export function settle(s) {
     returns: s.returns + 1,
     lastAward,
   };
+}
+
+/**
+ * Resolves one stroke of a wet expedition. While the tick is still zero the
+ * launch's own stroke is forced to Down, whatever was asked for, and the
+ * swim resolves from the pre-step tick so the drift of the pulse the stroke
+ * lands on is included. Only the drifted column and row enter the record,
+ * never the swim's intermediate pair. The tick and the air mark advance
+ * together, then the hatch settles ahead of every other decision, then
+ * collection pressurizes the chamber, and an empty tank ends the
+ * expedition lost. Any phase but wet returns the very record handed in.
+ * @param {State} s
+ * @param {string} stroke one of 'D', 'U', 'L', 'R' or '.' for a wait
+ * @returns {State}
+ */
+export function step(s, stroke) {
+  if (s.phase !== 'wet') return s;
+  const m = move(s.dive, s.tick, s.x, s.y, s.tick === 0 ? 'D' : stroke);
+  let v = { ...s, tick: s.tick + 1, air: s.air - 1, x: m.x, y: m.y };
+  if (v.y === 0) return settle(v);
+  v = collect(v);
+  return v.air === 0 ? { ...v, phase: 'lost' } : v;
 }
