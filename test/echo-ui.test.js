@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { bindPads, eventMs } from '../src/games/echo/input.js';
+import { createView } from '../src/games/echo/view.js';
 
 const ORIGIN = 1700000000000;
 const NOW = 7300;
@@ -126,5 +127,112 @@ describe('echo ui', () => {
 
     unbind();
     outer.remove();
+  });
+
+  it('ECHO-08 erases the call before the first early answer', () => {
+    // The gate renders synthetic grove snapshots straight into the view,
+    // so every expectation below is hardcoded against the ticket times.
+    const host = document.createElement('div');
+    document.body.append(host);
+
+    // Reduced motion is a stated precondition: the view must observe it
+    // through matchMedia and keep every timestamp identical.
+    const reduceQuery = '(prefers-reduced-motion: reduce)';
+    const realMatchMedia = window.matchMedia;
+    window.matchMedia = (query) => ({
+      matches: query === reduceQuery,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    });
+
+    const onAction = vi.fn();
+    const view = createView(host, onAction);
+    try {
+      const root = host.firstElementChild;
+      expect(root).not.toBeNull();
+      expect(root.getAttribute('data-reduced-motion')).toBe('true');
+
+      // One grove round-one snapshot, re-stamped per checkpoint.
+      const snap = (phase, elapsed, attempts = []) => ({
+        mode: 'grove',
+        offset: 0,
+        origin: 0,
+        round: 0,
+        phase,
+        elapsed,
+        attempts,
+        records: [],
+        stats: {
+          perfect: 0, good: 0, wrong: 0, missed: 0, extras: 0,
+          score: 0, apples: 0, crown: false,
+        },
+      });
+
+      // The call reveals: bird A sings only inside [1200, 1360), the
+      // pocket prefix grows to "A–" once the rest pulse begins at 1800.
+      const singing = () =>
+        ['A', 'S', 'D', 'F'].find(
+          (key) => root.querySelector(`[data-bird="${key}"]`).dataset.singing === 'true',
+        ) ?? null;
+      const expectedMarks = () =>
+        [...root.querySelectorAll('.echo-strip-expected .echo-cell-mark')].map(
+          (cell) => cell.textContent,
+        );
+      const actualMarks = () =>
+        [...root.querySelectorAll('.echo-strip-actual .echo-cell-mark')].map(
+          (cell) => cell.textContent,
+        );
+
+      view.render(snap('call', 1200));
+      const padNodes = [...root.querySelectorAll('button[data-pad]')];
+      expect(padNodes).toHaveLength(4);
+      expect(singing()).toBe('A');
+      expect(expectedMarks().join('')).toBe('A');
+
+      view.render(snap('call', 1359));
+      expect(singing()).toBe('A');
+
+      view.render(snap('call', 1360));
+      expect(singing()).toBeNull();
+
+      view.render(snap('call', 1800));
+      expect(singing()).toBeNull();
+      expect(expectedMarks().join('')).toBe('A–');
+
+      // Handover erases the whole call before any early answer lands.
+      view.render(snap('ready', 6000));
+      expect(expectedMarks()).toEqual(['', '', '', '', '', '', '', '']);
+
+      // The first early answer: D stamped at 7060, exactly −good against
+      // pocket zero, shows in the actual strip alone.
+      view.render(snap('answer', 7200, [['D', 7060]]));
+      expect(actualMarks()).toEqual(['D', '', '', '', '', '', '', '']);
+      expect(expectedMarks()).toEqual(['', '', '', '', '', '', '', '']);
+
+      // Review compares both strips: the wrong D keeps its signed error,
+      // untouched notes 2 and 4 become crosses, and nothing counted extra.
+      view.render(snap('review', 12000, [['D', 7060]]));
+      expect(expectedMarks().join('')).toBe('A–S–A–––');
+      expect(actualMarks()).toEqual(['D', '–', '✕', '–', '✕', '–', '–', '–']);
+      expect(
+        root.querySelector('.echo-strip-actual .echo-cell[data-index="0"] .echo-cell-sub')
+          .textContent,
+      ).toBe('-140');
+      expect(root.querySelector('.echo-extras').textContent).toBe('0');
+
+      // The pad nodes survive every render above untouched.
+      expect([...root.querySelectorAll('button[data-pad]')]).toEqual(padNodes);
+    } finally {
+      view.dispose();
+      expect(host.children).toHaveLength(0);
+      if (realMatchMedia === undefined) delete window.matchMedia;
+      else window.matchMedia = realMatchMedia;
+      host.remove();
+    }
   });
 });
