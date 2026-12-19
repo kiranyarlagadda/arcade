@@ -5,10 +5,10 @@
  * count and price is derived from rules.js and the model handed to
  * render(model).
  *
- * Actions reach the host as a bubbling composed CustomEvent named
- * 'fold-action' dispatched on the root: detail {action} for the action
- * buttons ('fold', 'undo', 'restart', 'replay', 'next') and
- * {action: 'select', crease} for a crease choice (button or select).
+ * Actions reach the host through bind(dispatch, signal): delegated
+ * native listeners on the action row and the crease chooser call
+ * dispatch with {action} ('fold', 'undo', 'restart', 'replay', 'next')
+ * or {action: 'select', crease}, and the signal releases them.
  */
 
 import { level } from './levels.js';
@@ -31,6 +31,14 @@ const REASONS = Object.freeze({
  * @property {string} selected
  * @property {number} best
  * @property {boolean} paused
+ */
+
+/**
+ * One dispatched intent from a control: which action fired and, for a
+ * crease choice, which crease.
+ * @typedef {Object} Action
+ * @property {'select' | 'fold' | 'undo' | 'restart' | 'replay' | 'next'} action
+ * @property {string} [crease]
  */
 
 /**
@@ -282,10 +290,12 @@ const CSS = `
 
 /**
  * Mount one Fold Ferry chart into `container`. The returned render
- * repaints a stationary chart from a model; dispose removes only the
- * owned root, style and listeners and stays safe when called twice.
+ * repaints a stationary chart from a model; bind wires the delegated
+ * native controls to a dispatch under an abort signal; dispose removes
+ * only the owned root, style and listeners and stays safe when called
+ * twice.
  * @param {HTMLElement} container
- * @returns {{ render: (model: FoldViewModel) => void, dispose: () => void }}
+ * @returns {{ render: (model: FoldViewModel) => void, bind: (dispatch: (action: Action) => void, signal: AbortSignal) => void, dispose: () => void }}
  */
 export function createView(container) {
   const uid = `fold-view-${(viewCount += 1)}`;
@@ -417,34 +427,54 @@ export function createView(container) {
 
   actions.append(foldButton, undoButton, restartButton);
 
-  // ---- Action plumbing: every control is a native element and every
-  // press leaves as one 'fold-action' event.
-  function emit(detail) {
-    root.dispatchEvent(new CustomEvent('fold-action', { detail, bubbles: true, composed: true }));
+  // ---- Action plumbing: every control is a native element; bind wires
+  // the delegated listeners to the host dispatch and the signal releases
+  // them with the instance.
+  /**
+   * @param {(action: Action) => void} dispatch
+   * @param {AbortSignal} signal
+   */
+  function bind(dispatch, signal) {
+    const bound = [];
+    function listen(target, type, handler) {
+      target.addEventListener(type, handler);
+      bound.push([target, type, handler]);
+    }
+    function release() {
+      for (const [target, type, handler] of bound.splice(0)) {
+        target.removeEventListener(type, handler);
+      }
+    }
+
+    listen(actions, 'click', (event) => {
+      const target = event.target;
+      const button = target instanceof Element ? target.closest('[data-action]') : null;
+      if (button && actions.contains(button)) {
+        dispatch({ action: button.dataset.action });
+      }
+    });
+
+    listen(chooser, 'click', (event) => {
+      const target = event.target;
+      const button = target instanceof Element ? target.closest('[data-crease]') : null;
+      if (button) {
+        dispatch({ action: 'select', crease: button.dataset.crease });
+      }
+    });
+
+    listen(chooser, 'change', (event) => {
+      const target = event.target;
+      if (target instanceof Element && target.matches('select') && target.value) {
+        dispatch({ action: 'select', crease: target.value });
+      }
+    });
+
+    if (signal.aborted) {
+      release();
+    } else {
+      signal.addEventListener('abort', release, { once: true });
+    }
   }
-
-  actions.addEventListener('click', (event) => {
-    const target = event.target;
-    const button = target instanceof Element ? target.closest('[data-action]') : null;
-    if (button && actions.contains(button)) {
-      emit({ action: button.dataset.action });
-    }
-  });
-
-  chooser.addEventListener('click', (event) => {
-    const target = event.target;
-    const button = target instanceof Element ? target.closest('[data-crease]') : null;
-    if (button) {
-      emit({ action: 'select', crease: button.dataset.crease });
-    }
-  });
-
-  chooser.addEventListener('change', (event) => {
-    const target = event.target;
-    if (target instanceof Element && target.matches('select') && target.value) {
-      emit({ action: 'select', crease: target.value });
-    }
-  });
 
   // ---- Narrow hosts swap the crease buttons for a labeled native
   // select. An unmeasurable container (width 0) stays in button mode.
@@ -868,5 +898,5 @@ export function createView(container) {
     root.remove();
   }
 
-  return { render, dispose };
+  return { render, bind, dispose };
 }

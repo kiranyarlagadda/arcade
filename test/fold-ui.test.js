@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
+import { create } from '../src/games/fold/index.js';
 import { createView } from '../src/games/fold/view.js';
 import { start, step } from '../src/games/fold/rules.js';
 
@@ -85,4 +86,105 @@ it('FOLD-07 separates live ink from the selected ghost', () => {
   } finally {
     host.remove();
   }
+});
+
+// ---- FOLD-08 helpers. mountDirect attaches a focusable host, subscribes
+// to its events before create and disposes after each test.
+const mounted = [];
+
+/**
+ * @param {number} stage
+ */
+function mountDirect(stage) {
+  const host = document.createElement('div');
+  host.tabIndex = 0; // focusable, so host focus exists for later tickets
+  document.body.appendChild(host);
+  const states = [];
+  const results = [];
+  host.addEventListener('game-state', (event) => states.push(event.detail));
+  host.addEventListener('game-result', (event) => results.push(event.detail));
+  const instance = create({ container: host, params: { stage, sound: false }, element: host });
+  mounted.push({ host, instance });
+  return { host, instance, states, results };
+}
+
+afterEach(() => {
+  while (mounted.length > 0) {
+    const { host, instance } = mounted.pop();
+    instance.dispose();
+    host.remove();
+  }
+});
+
+it('FOLD-08 settles each arrival once and retains the better fare', () => {
+  const first = mountDirect(2);
+
+  // Click Fold on 2: B2 folds across V3 to E2 and punches ①.
+  const root = first.host.querySelector('.fold-root');
+  root.querySelector('[data-action="fold"]').click();
+  expect(first.states).toEqual([{ state: 'running' }]);
+  expect(first.results).toEqual([]);
+
+  // Select H3, click Fold: E2 folds to E5, the dock, with every punch.
+  root.querySelector('[data-crease="H3"]').click();
+  root.querySelector('[data-action="fold"]').click();
+  expect(first.states).toEqual([{ state: 'running' }, { state: 'results' }]);
+  expect(first.results).toEqual([
+    {
+      name: 'fold',
+      mode: 'stage',
+      stats: { stage: 2, moves: 2, par: 2, score: 1000 },
+      best: 1000,
+    },
+  ]);
+
+  // Results hide Undo and Fold.
+  expect(root.querySelector('[data-action="undo"]')).toBeNull();
+  expect(root.querySelector('[data-action="fold"]')).toBeNull();
+
+  // Replay, click through H3 V3 H3 H3: the longer route still docks.
+  root.querySelector('[data-action="replay"]').click();
+  expect(first.states).toEqual([
+    { state: 'running' },
+    { state: 'results' },
+    { state: 'running' },
+  ]);
+  for (const crease of ['H3', 'V3', 'H3', 'H3']) {
+    root.querySelector(`[data-crease="${crease}"]`).click();
+    root.querySelector('[data-action="fold"]').click();
+  }
+  expect(first.states).toEqual([
+    { state: 'running' },
+    { state: 'results' },
+    { state: 'running' },
+    { state: 'results' },
+  ]);
+  // The second detail prices the four-fold route at 850; best stays 1000.
+  expect(first.results).toHaveLength(2);
+  expect(first.results[1]).toEqual({
+    name: 'fold',
+    mode: 'stage',
+    stats: { stage: 2, moves: 4, par: 2, score: 850 },
+    best: 1000,
+  });
+
+  // A second direct mount starts without that best: the same long route
+  // prices at 850 and reports 850 as its own best, never the first
+  // mount's 1000.
+  const second = mountDirect(2);
+  const secondRoot = second.host.querySelector('.fold-root');
+  expect(second.states).toEqual([{ state: 'running' }]);
+  for (const crease of ['H3', 'V3', 'H3', 'H3']) {
+    secondRoot.querySelector(`[data-crease="${crease}"]`).click();
+    secondRoot.querySelector('[data-action="fold"]').click();
+  }
+  expect(second.states).toEqual([{ state: 'running' }, { state: 'results' }]);
+  expect(second.results).toEqual([
+    {
+      name: 'fold',
+      mode: 'stage',
+      stats: { stage: 2, moves: 4, par: 2, score: 850 },
+      best: 850,
+    },
+  ]);
 });
