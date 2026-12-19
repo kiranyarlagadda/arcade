@@ -1,0 +1,67 @@
+import { expect, it } from 'vitest';
+import { levels, level } from '../src/games/fold/levels.js';
+
+it('FOLD-01 compiles eight immutable charts in printed order', () => {
+  // Eight charts in printed order with the authored pars and titles.
+  expect(levels.map((stage) => stage.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  expect(levels.map((stage) => stage.par)).toEqual([1, 2, 4, 6, 8, 10, 10, 12]);
+  expect(levels.map((stage) => stage.title)).toEqual([
+    'First Press',
+    'Elbow',
+    'Return Mail',
+    'Narrows',
+    'Crosswind',
+    'Night Post',
+    'False Port',
+    'Last Collection',
+  ]);
+
+  // Level 4 reads back as the printed Narrows chart.
+  const narrows = level(4);
+  expect(narrows).toBe(levels[3]);
+  expect(narrows.start).toEqual([6, 5]);
+  expect(narrows.dock).toEqual([1, 2]);
+  expect(narrows.offices).toEqual([
+    [3, 5],
+    [2, 2],
+  ]);
+  expect(narrows.reefs).toEqual([
+    [1, 5],
+    [6, 2],
+  ]);
+  expect(narrows.creases).toEqual(['V2', 'V3', 'V4', 'H2', 'H3']);
+
+  // The first office pair is frozen: the write throws and the value stands.
+  expect(() => {
+    level(4).offices[0][0] = 9;
+  }).toThrow(TypeError);
+  expect(level(4).offices[0][0]).toBe(3);
+
+  // Only integer ids from 1 through 8 resolve.
+  expect(() => level(0)).toThrow(RangeError);
+  expect(() => level(2.5)).toThrow(RangeError);
+
+  // Unique ids, in-bounds distinct landmarks and valid crease lists.
+  const seenIds = new Set();
+  for (const stage of levels) {
+    expect(seenIds.has(stage.id)).toBe(false);
+    seenIds.add(stage.id);
+    expect(stage.creases.length).toBeGreaterThan(0);
+    expect(new Set(stage.creases).size).toBe(stage.creases.length);
+    for (const crease of stage.creases) {
+      expect(crease).toMatch(/^[VH][1-5]$/);
+    }
+    const landmarks = new Set();
+    for (const cell of [stage.start, stage.dock, ...stage.offices, ...stage.reefs]) {
+      const [x, y] = cell;
+      expect(x).toBeGreaterThanOrEqual(1);
+      expect(x).toBeLessThanOrEqual(6);
+      expect(y).toBeGreaterThanOrEqual(1);
+      expect(y).toBeLessThanOrEqual(6);
+      const key = `${x},${y}`;
+      expect(landmarks.has(key)).toBe(false);
+      landmarks.add(key);
+    }
+  }
+  expect(seenIds.size).toBe(8);
+});
