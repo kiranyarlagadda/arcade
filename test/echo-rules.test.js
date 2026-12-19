@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ROWS, TEMPOS, calibrate, phaseAt } from '../src/games/echo/rules.js';
+import { ROWS, TEMPOS, calibrate, judge, phaseAt } from '../src/games/echo/rules.js';
 
 describe('echo rules', () => {
   it('ECHO-01 partitions both orchards without drift', () => {
@@ -86,6 +86,59 @@ describe('echo rules', () => {
     expect(calibrate([1179, 1780, 2384, 2985, 3600, 4201])).toEqual({
       count: 6,
       candidate: -15,
+    });
+  });
+
+  it('ECHO-03 gates before assigning the nearest pocket', () => {
+    // Grove's first row with the literal grove numbers and offset 0.
+    const row = 'A.S.A...';
+    const P = 600;
+    const perfect = 55;
+    const good = 140;
+
+    // Arrival-order dispatch. A7059 sits 141 ms before answer zero,
+    // past the −good gate, and disappears without counting; F11860
+    // lands exactly on 8P − good and disappears the same way.
+    // D7060 claims pocket 0 before the matching A7060 arrives, so
+    // that tap is an occupied extra — nothing sorts attempts for a
+    // best match. S7800 falls on the rest in pocket 1 and F11859
+    // maps to index 8: three extras in all.
+    const attempts = [
+      ['A', 7059],
+      ['D', 7060],
+      ['A', 7060],
+      ['S', 7800],
+      ['S', 8455],
+      ['A', 9656],
+      ['F', 11859],
+      ['F', 11860],
+    ];
+    expect(judge(row, attempts, P, perfect, good, 0)).toEqual({
+      slots: [
+        ['D', -140, 'wrong'],
+        null,
+        ['S', 55, 'perfect'],
+        null,
+        ['A', 56, 'good'],
+        null,
+        null,
+        null,
+      ],
+      extras: 3,
+    });
+
+    // Fresh trial at offset +80: A7280 corrects to x = 0.
+    expect(judge(row, [['A', 7280]], P, perfect, good, 80)).toEqual({
+      slots: [['A', 0, 'perfect'], null, null, null, null, null, null, null],
+      extras: 0,
+    });
+
+    // Fresh trial at offset −90: A6970 corrects to x = −140 while the
+    // round is still Ready — pocket 0 is claimable before answer zero.
+    expect(phaseAt(6970, P)).toBe('ready');
+    expect(judge(row, [['A', 6970]], P, perfect, good, -90)).toEqual({
+      slots: [['A', -140, 'good'], null, null, null, null, null, null, null],
+      extras: 0,
     });
   });
 });

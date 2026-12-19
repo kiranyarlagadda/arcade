@@ -1,7 +1,7 @@
 /**
  * Echo Orchard pure rules: the fixed call rows, tempo constants, the
- * round-phase partition and the calibration estimator. No clocks, DOM,
- * storage or randomness live here.
+ * round-phase partition, the calibration estimator and attempt
+ * ownership. No clocks, DOM, storage or randomness live here.
  *
  * @module games/echo/rules
  */
@@ -81,4 +81,53 @@ export function calibrate(times) {
   const m = (a[Math.floor((n - 1) / 2)] + a[Math.floor(n / 2)]) / 2;
   const candidate = Math.min(90, Math.max(-90, Math.round(m))) || 0;
   return { count: n, candidate };
+}
+
+/**
+ * Attempt ownership over one round's answer window. Each attempt is a
+ * [key, elapsed] pair in arrival order, elapsed counted from the round
+ * origin. An attempt converts to x = elapsed − 12P − offset and is
+ * accepted only inside −good ≤ x < 8P − good; it then maps to the
+ * nearest pocket i = floor((x + P/2)/P) with signed error e = x − iP.
+ * A tap reaching pocket 8, drifting beyond good, falling on a rest or
+ * landing on an already claimed pocket counts as an extra and claims
+ * nothing; otherwise the pocket is claimed as [key, e, grade], where
+ * grade is 'wrong' against the row, 'perfect' within the perfect
+ * radius and 'good' within good otherwise. Arrival order owns every
+ * claim — a later matching key never displaces an earlier wrong tap —
+ * and misses are not produced here. The caller validates keys.
+ *
+ * @param {string} row Eight-character call row; '.' marks a rest.
+ * @param {readonly (readonly [string, number])[]} attempts [key,
+ *   elapsed] pairs in arrival order from the round origin.
+ * @param {number} P Pulse length in integer milliseconds.
+ * @param {number} perfect Perfect radius in integer milliseconds.
+ * @param {number} good Good radius in integer milliseconds.
+ * @param {number} offset Calibration offset in integer milliseconds.
+ * @returns {{slots: Array<readonly [string, number, string] | null>,
+ *   extras: number}} Eight slots, null until claimed, and the extra
+ *   count.
+ */
+export function judge(row, attempts, P, perfect, good, offset) {
+  /** @type {Array<readonly [string, number, string] | null>} */
+  const slots = new Array(8).fill(null);
+  let extras = 0;
+  for (const [key, elapsed] of attempts) {
+    const x = elapsed - 12 * P - offset;
+    if (x < -good || x >= 8 * P - good) continue;
+    const i = Math.floor((x + P / 2) / P);
+    const e = x - i * P;
+    if (i >= 8 || Math.abs(e) > good || row[i] === '.' || slots[i] !== null) {
+      extras += 1;
+      continue;
+    }
+    const grade =
+      key !== row[i]
+        ? 'wrong'
+        : Math.abs(e) <= perfect
+          ? 'perfect'
+          : 'good';
+    slots[i] = [key, e, grade];
+  }
+  return { slots, extras };
 }
