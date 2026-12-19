@@ -325,11 +325,13 @@ it('routes against old occupancy before admitting one pending train', () => {
   expect(afterSecond.pending).toBe(false);
   expect(afterSecond.outMask).toBe(1);
 
-  // Physical movement only: the exiting train is not settled yet.
-  expect(afterSecond.score).toBe(0);
+  // SWITCHYARD-04 settles the tick-7 exit above: ticket 1 (due 5) left
+  // A at r = −2, paying 40 late. The second step only moves and admits,
+  // so the counters carry over untouched.
+  expect(afterSecond.score).toBe(40);
   expect(afterSecond.streak).toBe(0);
-  expect(afterSecond.delivered).toBe(0);
-  expect(afterSecond.late).toBe(0);
+  expect(afterSecond.delivered).toBe(1);
+  expect(afterSecond.late).toBe(1);
   expect(afterSecond.wrong).toBe(0);
   expect(afterSecond.jam).toBe(0);
   expect(afterSecond.outcome).toBeNull();
@@ -390,4 +392,149 @@ it.each([
 it.each(['misroutes', 'deadlock', 'clear', 'timeout'])('returns a terminal yard %s unchanged', (outcome) => {
   const done = freezeYard({ ...initial('dusk'), tick: 4, launched: 1, outcome });
   expect(step(done)).toBe(done);
+});
+
+it('settles each siding in station order with an immediate floor', () => {
+  // Synthetic tick 8, [–,2,–,4], launched 4, delivered 2, score 20,
+  // streak 3, mask 5. A is wrong and floors 20 to 0; C then earns
+  // 100 + 5×6. Counters land on [130, 1, 3, 1] — never 75.
+  const yard = freezeYard({
+    ...initial('dusk'),
+    tick: 8,
+    blocks: [null, 2, null, 4],
+    launched: 4,
+    delivered: 2,
+    score: 20,
+    streak: 3,
+    outMask: 5,
+  });
+  const after = step(yard);
+  expect(after).not.toBe(yard);
+  expect(after.tick).toBe(9);
+  expect(after.blocks).toEqual([null, null, null, null]);
+  expect([after.score, after.wrong, after.delivered, after.streak]).toEqual([130, 1, 3, 1]);
+  expect(yard.score).toBe(20);
+  expect(yard.streak).toBe(3);
+  expect(yard.wrong).toBe(0);
+  expect(yard.delivered).toBe(2);
+
+  // Reverse ticket order, still station order: tick 12, [–,5,–,4],
+  // launched 5, delivered 3, streak 3, score 360, mask 5. A earns 140
+  // (due 15, tick 13, streak 3), C earns 150 (streak 4). 360 + 140 + 150
+  // = 650 with the streak at 5.
+  const reversed = freezeYard({
+    ...initial('dusk'),
+    tick: 12,
+    blocks: [null, 5, null, 4],
+    launched: 5,
+    delivered: 3,
+    streak: 3,
+    score: 360,
+    outMask: 5,
+  });
+  const afterReversed = step(reversed);
+  expect(afterReversed.tick).toBe(13);
+  expect([afterReversed.score, afterReversed.wrong, afterReversed.delivered, afterReversed.streak]).toEqual([650, 0, 5, 5]);
+  expect(afterReversed.late).toBe(0);
+
+  // Sorting by id would settle ticket 3 at C before ticket 5 at A: C is
+  // wrong and floors 20 to 0, then A pays 100 + 5×2 with an empty
+  // streak, landing on 110. Station order settles A first (+140) and
+  // only then subtracts 75, landing on 85 with the streak reset.
+  const mixed = freezeYard({
+    ...initial('dusk'),
+    tick: 12,
+    blocks: [null, 5, null, 3],
+    launched: 5,
+    delivered: 3,
+    streak: 3,
+    score: 20,
+    outMask: 5,
+  });
+  const afterMixed = step(mixed);
+  expect([afterMixed.score, afterMixed.wrong, afterMixed.delivered, afterMixed.streak]).toEqual([85, 1, 4, 0]);
+
+  // SWITCHYARD-03's first exit pays 40 and increments late once: tick 6,
+  // [2,1,–,–], launched 2, pending, A open. Ticket 1 (due 5) leaves at
+  // tick 7 with r = −2, paying max(10, 60 + 10×(−2)) = 40.
+  const third = freezeYard({
+    ...initial('dusk'),
+    tick: 6,
+    blocks: [2, 1, null, null],
+    launched: 2,
+    pending: true,
+    outMask: 1,
+  });
+  const afterThird = step(third);
+  expect(afterThird.tick).toBe(7);
+  expect(afterThird.blocks).toEqual([2, null, null, null]);
+  expect(afterThird.score).toBe(40);
+  expect(afterThird.late).toBe(1);
+  expect(afterThird.delivered).toBe(1);
+  expect(afterThird.streak).toBe(0);
+
+  // Zero streak and zero counters, ticket 1 at A with the point open:
+  // stepping from ticks 4, 5 and 10 pays 100, 50 and 10, and only the
+  // last two are late.
+  const payouts = [];
+  const lates = [];
+  for (const from of [4, 5, 10]) {
+    const solo = freezeYard({
+      ...initial('dusk'),
+      tick: from,
+      launched: 1,
+      blocks: [null, 1, null, null],
+      outMask: 1,
+    });
+    const afterSolo = step(solo);
+    payouts.push(afterSolo.score);
+    lates.push(afterSolo.late);
+  }
+  expect(payouts).toEqual([100, 50, 10]);
+  expect(lates).toEqual([0, 1, 1]);
+});
+
+it.each([
+  [
+    'a wrong exit at B floors the score and clears the streak',
+    { tick: 4, launched: 1, delivered: 3, streak: 4, score: 30, blocks: [null, null, 1, null], outMask: 2 },
+    { score: 0, wrong: 1, delivered: 3, streak: 0, late: 0 },
+  ],
+  [
+    'two wrong exits finish the tick even once wrong reaches two',
+    { tick: 6, launched: 2, streak: 2, score: 200, blocks: [null, 3, 1, null], outMask: 3 },
+    { score: 50, wrong: 2, delivered: 0, streak: 0, late: 0 },
+  ],
+  [
+    'a correct A exit pays before a wrong B exit floors the score',
+    { tick: 3, launched: 2, streak: 0, score: 0, blocks: [null, 5, 2, null], outMask: 3 },
+    { score: 80, wrong: 1, delivered: 1, streak: 0, late: 0 },
+  ],
+])('%s', (name, overrides, expected) => {
+  const yard = freezeYard({ ...initial('dusk'), ...overrides });
+  const after = step(yard);
+  expect(after.tick).toBe(overrides.tick + 1);
+  expect(after.blocks).toEqual([null, null, null, null]);
+  for (const key of Object.keys(expected)) {
+    expect(after[key]).toBe(expected[key]);
+  }
+  expect(yard.score).toBe(overrides.score);
+  expect(yard.streak).toBe(overrides.streak);
+});
+
+it('caps the streak bonus at five but never caps the streak counter', () => {
+  // Ticket 1 at A, tick 4 → 5, r = 0, streak 7 going in: the bonus is
+  // 10×min(5,7) = 50 and the counter still climbs to 8.
+  const yard = freezeYard({
+    ...initial('dusk'),
+    tick: 4,
+    launched: 1,
+    blocks: [null, 1, null, null],
+    outMask: 1,
+    streak: 7,
+    score: 100,
+  });
+  const after = step(yard);
+  expect(after.score).toBe(250);
+  expect(after.streak).toBe(8);
 });

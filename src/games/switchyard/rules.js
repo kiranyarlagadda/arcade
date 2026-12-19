@@ -174,6 +174,40 @@ function route(s) {
 }
 
 /**
+ * Settle one ticket leaving through an open point. A ticket at the wrong
+ * station counts as wrong, resets the streak, and costs 75 points with
+ * the score floored at zero immediately; settlement never stops early,
+ * so a tick with a second wrong exit still finishes. A ticket at its
+ * destination is delivered: late tickets (r = due − tick negative) count
+ * late, reset the streak, and pay max(10, 60 + 10r), while on-time
+ * tickets pay 100 + 5r + 10 × min(5, the streak before this settlement)
+ * and then climb the streak, which itself is never capped.
+ *
+ * @param {State} draft - the fresh draft; only it is mutated.
+ * @param {number} station - the exit's block index, 1 = A, 2 = B, 3 = C.
+ * @param {number} id - the 1-based ticket leaving.
+ */
+function settle(draft, station, id) {
+  const ticket = schedule(draft.mode).tickets[id - 1];
+  if (station !== ticket.dest) {
+    draft.wrong += 1;
+    draft.streak = 0;
+    draft.score = Math.max(0, draft.score - 75);
+    return;
+  }
+  draft.delivered += 1;
+  const r = ticket.due - draft.tick;
+  if (r < 0) {
+    draft.late += 1;
+    draft.streak = 0;
+    draft.score += Math.max(10, 60 + 10 * r);
+  } else {
+    draft.score += 100 + 5 * r + 10 * Math.min(5, draft.streak);
+    draft.streak += 1;
+  }
+}
+
+/**
  * Admit one pending train into an empty gate. Routing runs first, so a
  * train arriving from C claims the gate before any admission, and the
  * request only fires once the oldest unlaunched ticket has released.
@@ -195,10 +229,9 @@ function admit(draft) {
 
 /**
  * Advance the yard one tick. Trains move against the pre-step occupancy,
- * then one pending train may claim an empty gate. Exits collected during
- * routing are settled starting with SWITCHYARD-04; until then a train
- * leaving through an open point simply drops out of the blocks. A
- * terminal yard is returned unchanged.
+ * every train collected through an open point settles in A, B, C order,
+ * and only then may one pending train claim an empty gate. A terminal
+ * yard is returned unchanged.
  *
  * @param {State} s
  * @returns {State}
@@ -210,6 +243,9 @@ export function step(s) {
   const draft = { ...s, tick: s.tick + 1 };
   const routed = route(s);
   draft.blocks = routed.blocks;
+  for (const [station, id] of routed.exits) {
+    settle(draft, station, id);
+  }
   admit(draft);
   return draft;
 }
