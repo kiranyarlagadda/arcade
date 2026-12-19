@@ -670,3 +670,155 @@ it('resolves the final board before choosing a terminal reason', () => {
     expect(command(terminal, 'C')).toBe(terminal);
   }
 });
+
+// Verifies one yard's train-ID conservation: every live id is a unique
+// integer within 1..launched, live + delivered + wrong equals launched,
+// and late never exceeds delivered. Returns the live ids in block order.
+function checkYard(s) {
+  const live = s.blocks.filter((id) => id !== null);
+  expect(new Set(live).size).toBe(live.length);
+  for (const id of live) {
+    expect(Number.isInteger(id)).toBe(true);
+    expect(id).toBeGreaterThanOrEqual(1);
+    expect(id).toBeLessThanOrEqual(s.launched);
+  }
+  expect(live.length + s.delivered + s.wrong).toBe(s.launched);
+  expect(s.late).toBeLessThanOrEqual(s.delivered);
+  return live;
+}
+
+// Replays one whole shift through commands alone: from the initial yard,
+// before every step the oldest unlaunched ticket is requested exactly on
+// its release, and every point is toggled toward the ticket currently
+// sitting on it — open when the occupant belongs there, LOOP otherwise,
+// empties included. Inputs are frozen before every operation and the run
+// is bounded by the timetable limit. Returns the final yard, the exit
+// ticks with their simultaneously settled ids in A, B, C order, and the
+// state after every step.
+function replay(mode) {
+  const sheet = schedule(mode);
+  let yard = initial(mode);
+  const exits = [];
+  const frames = [];
+  while (yard.outcome === null) {
+    expect(yard.tick).toBeLessThanOrEqual(sheet.limit);
+    const frozen = freezeYard(yard);
+    const head = sheet.tickets[frozen.launched];
+    if (head !== undefined && head.release === frozen.tick + 1) {
+      const armed = freezeYard(command(frozen, 'dispatch'));
+      expect(armed.pending).toBe(true);
+      yard = armed;
+    }
+    for (let station = 1; station <= 3; station += 1) {
+      const occupant = yard.blocks[station];
+      const belongs = occupant !== null && sheet.tickets[occupant - 1].dest === station;
+      const bit = 1 << (station - 1);
+      const open = (yard.outMask & bit) !== 0;
+      if (open !== belongs) {
+        yard = freezeYard(command(yard, ['A', 'B', 'C'][station - 1]));
+      }
+    }
+    const stationed = yard.blocks.slice(1).filter((id) => id !== null);
+    yard = freezeYard(step(yard));
+    const still = new Set(yard.blocks);
+    const left = stationed.filter((id) => !still.has(id));
+    if (left.length > 0) {
+      exits.push([yard.tick, left]);
+    }
+    frames.push(yard);
+  }
+  return { yard, exits, frames };
+}
+
+it('clears every shift through commands with conserved train IDs', () => {
+  // The opening trace: dispatch at tick 0, two steps, flip A, step.
+  // Ticket 1 rides Gate -> A and settles at tick 3 for 110.
+  let opening = freezeYard(initial('dusk'));
+  opening = freezeYard(command(opening, 'dispatch'));
+  opening = freezeYard(step(opening));
+  opening = freezeYard(step(opening));
+  expect([opening.tick, opening.blocks, opening.launched]).toEqual([2, [null, 1, null, null], 1]);
+  opening = freezeYard(command(opening, 'A'));
+  expect(opening.outMask).toBe(1);
+  opening = freezeYard(step(opening));
+  expect([opening.tick, opening.score, opening.delivered]).toEqual([3, 110, 1]);
+
+  // Every shift clears through commands alone, conserving train IDs on
+  // the finished board of every tick.
+  for (const mode of ['dusk', 'midnight', 'dawn']) {
+    const run = replay(mode);
+    for (const frame of run.frames) {
+      checkYard(frame);
+    }
+    expect(run.yard.outcome).toBe('clear');
+    expect(run.yard.wrong).toBe(0);
+    expect(run.yard.late).toBe(0);
+  }
+
+  // Dusk exit ticks, grouped by simultaneous settlement in A, B, C order.
+  const dusk = replay('dusk');
+  expect(dusk.exits).toEqual([
+    [3, [1]],
+    [9, [2]],
+    [10, [3]],
+    [13, [5, 4]],
+    [16, [6]],
+    [19, [8, 7]],
+  ]);
+
+  // Tick 18 sits [–,8,–,7] at score 810 with streak 6, and both final
+  // exits earn 160: 810 + 160 + 160 closes the shift at 1130.
+  const eighteenth = dusk.frames[17];
+  expect(eighteenth.blocks).toEqual([null, 8, null, 7]);
+  expect(eighteenth.score).toBe(810);
+  expect(eighteenth.streak).toBe(6);
+  expect(dusk.yard.score - eighteenth.score).toBe(320);
+
+  // No-input runs idle to each mode's limit and time out at score 0.
+  for (const [mode, limit] of [['dusk', 27], ['midnight', 32], ['dawn', 41]]) {
+    let idle = initial(mode);
+    while (idle.outcome === null) {
+      expect(idle.tick).toBeLessThanOrEqual(limit);
+      idle = step(idle);
+    }
+    expect(idle.tick).toBe(limit);
+    expect(idle.outcome).toBe('timeout');
+    expect(idle.score).toBe(0);
+  }
+
+  // Two dispatches toggle the single request back off, so stepping from
+  // the initial yard leaves tick 1 empty.
+  const twice = freezeYard(command(freezeYard(command(initial('dusk'), 'dispatch')), 'dispatch'));
+  expect(twice.pending).toBe(false);
+  const afterIdleStep = freezeYard(step(twice));
+  expect([afterIdleStep.tick, afterIdleStep.blocks, afterIdleStep.launched, afterIdleStep.pending]).toEqual([
+    1,
+    [null, null, null, null],
+    0,
+    false,
+  ]);
+});
+
+it.each([
+  ['dusk', 8, 2, [19, 8, 1130]],
+  ['midnight', 12, 1, [25, 12, 1710]],
+  ['dawn', 16, 0, [35, 16, 2250]],
+])('%s clears to [tick, delivered, score] with the derived perfect total', (mode, count, slack, expected) => {
+  const sheet = schedule(mode);
+  expect(sheet.tickets).toHaveLength(count);
+
+  // Derived independently of the replay: every ticket leaves at r = slack,
+  // so each pays 100 + 5×slack, and the streak bonus sums 0..4 then caps
+  // at 5 across the remaining tickets.
+  const derived = count * (100 + 5 * slack) + 10 * (10 + 5 * (count - 5));
+  const run = replay(mode);
+  checkYard(run.yard);
+  for (const frame of run.frames) {
+    checkYard(frame);
+  }
+  expect(run.yard.outcome).toBe('clear');
+  expect([run.yard.tick, run.yard.delivered, run.yard.score]).toEqual(expected);
+  expect(run.yard.score).toBe(derived);
+  expect(run.yard.wrong).toBe(0);
+  expect(run.yard.late).toBe(0);
+});
