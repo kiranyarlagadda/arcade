@@ -1,6 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import { ROUTE, initial, inside, offset, point, route, step, targets } from '../src/games/apogee/rules.js';
 
+// Test-only drivers for the recovery gate. wait runs n unpressed steps;
+// transfer winds n waits, spends one separate press on the release at f=0,
+// then lets the flight settle over sixty more unpressed steps.
+const wait = (s, n) => {
+  let out = s;
+  for (let i = 0; i < n; i += 1) {
+    out = step(out, false);
+  }
+  return out;
+};
+
+const transfer = (s, n) => {
+  const launched = step(wait(s, n), true);
+  let out = launched;
+  for (let i = 0; i < 60; i += 1) {
+    out = step(out, false);
+  }
+  return out;
+};
+
 describe('apogee rules', () => {
   it('wraps the second pass and preserves signed route normals', () => {
     // Row 1: B -> C on the West Loop.
@@ -257,5 +277,132 @@ describe('apogee flight settlement', () => {
     expect(paid.longest).toBe(1);
     expect(paid.leg).toBe(5);
     expect(paid.age).toBe(0);
+  });
+});
+
+describe('apogee recovery and terminal accounting', () => {
+  it('keeps paid mail through lost seals and resets only on retry', () => {
+    // A synthetic mid-shift ledger on leg 0: score 375 with chain 2 cannot
+    // be reached on the first leg, and the accounting must hold anyway.
+    const seeded = Object.freeze({
+      phase: 'orbit', leg: 0, age: 0, k: 0, f: 0, loaded: false,
+      seals: 3, score: 375, chain: 2, longest: 2, misses: 0, receipt: '',
+    });
+    expect(seeded.phase).toBe('orbit');
+    expect(seeded.leg).toBe(0);
+    expect(seeded.score).toBe(375);
+    expect(seeded.chain).toBe(2);
+    expect(seeded.longest).toBe(2);
+    expect(seeded.seals).toBe(3);
+
+    // Ninety-nine waits wind the arm to k = 9; the release reaches the chute
+    // rim, but the saddle was missed, so the transfer settles EMPTY.
+    const lost = transfer(seeded, 99);
+    expect(lost.phase).toBe('orbit');
+    expect(lost.receipt).toBe('EMPTY');
+    expect(lost.leg).toBe(0);
+    expect(lost.score).toBe(375);
+    expect(lost.chain).toBe(0);
+    expect(lost.longest).toBe(2);
+    expect(lost.seals).toBe(2);
+    expect(lost.misses).toBe(1);
+    expect(lost.age).toBe(0);
+
+    // The frozen error was 9: the saddle is out of reach at thirty while the
+    // chute rim is still inside the ring at sixty.
+    const saddle = point(0, 9, 30);
+    expect(Math.hypot(saddle.x - 360, saddle.y - 160)).toBeCloseTo(25.879611, 6);
+    expect(inside(saddle, { x: 360, y: 160 }, 24)).toBe(false);
+    const rim = point(0, 9, 60);
+    expect(Math.hypot(rim.x - 520, rim.y - 100)).toBeCloseTo(50.604596, 6);
+    expect(inside(rim, { x: 520, y: 100 }, 56)).toBe(true);
+
+    // Two full 720-tick winds: the first spends the third seal and rewinds
+    // to orbit, the second spends the last seal and ends the shift.
+    const firstLate = wait(lost, 720);
+    expect(firstLate.phase).toBe('orbit');
+    expect(firstLate.receipt).toBe('LATE');
+    expect(firstLate.seals).toBe(1);
+    expect(firstLate.misses).toBe(2);
+    expect(firstLate.score).toBe(375);
+
+    const shiftOver = wait(firstLate, 720);
+    expect(shiftOver.phase).toBe('results');
+    expect(shiftOver.receipt).toBe('LATE');
+    expect(shiftOver.seals).toBe(0);
+    expect(shiftOver.misses).toBe(3);
+    expect(shiftOver.score).toBe(375);
+    expect(shiftOver.leg).toBe(0);
+
+    // Without a press nothing moves: no automatic fourth attempt.
+    const held = wait(shiftOver, 5);
+    expect(held).toEqual(shiftOver);
+    expect(held.phase).toBe('results');
+    expect(held.seals).toBe(0);
+    expect(held.receipt).toBe('LATE');
+
+    // Only a press resets, and it resets to a brand-new shift.
+    const retry = step(shiftOver, true);
+    expect(retry.phase).toBe('orbit');
+    expect(retry.age).toBe(0);
+    expect(retry.leg).toBe(0);
+    expect(retry.seals).toBe(3);
+    expect(retry.score).toBe(0);
+    expect(retry.longest).toBe(0);
+    expect(retry.receipt).toBe('');
+    expect(retry.chain).toBe(0);
+    expect(retry.misses).toBe(0);
+
+    // A separate ledger: the Express lap's last leg, six deliveries deep.
+    const express = Object.freeze({
+      phase: 'orbit', leg: 11, age: 0, k: 0, f: 0, loaded: false,
+      seals: 3, score: 1800, chain: 6, longest: 6, misses: 0, receipt: '',
+    });
+
+    // The precision tip reads the wrapped error: 59 ticks on a 240-tick lap
+    // freezes k at -1, inside the one-tick precision band.
+    expect(offset(59, 240)).toBe(-1);
+    const twelfth = transfer(express, 59);
+    expect(twelfth.phase).toBe('results');
+    expect(twelfth.leg).toBe(12);
+    expect(twelfth.score).toBe(2050);
+    expect(twelfth.chain).toBe(7);
+    expect(twelfth.longest).toBe(7);
+    expect(twelfth.receipt).toBe('PAID 250');
+
+    // Leg 12 has no route row: a false step must not fetch it, and it must
+    // keep the terminal ledger exactly as the twelfth delivery left it.
+    const heldExpress = wait(twelfth, 3);
+    expect(heldExpress).toEqual(twelfth);
+    expect(heldExpress.leg).toBe(12);
+    expect(heldExpress.receipt).toBe('PAID 250');
+
+    // A separate West Loop ledger: BC at age zero with one banked delivery.
+    const west = Object.freeze({
+      phase: 'orbit', leg: 1, age: 0, k: 0, f: 0, loaded: false,
+      seals: 3, score: 150, chain: 1, longest: 1, misses: 0, receipt: '',
+    });
+    const woundWest = wait(west, 462);
+    expect(woundWest.phase).toBe('orbit');
+    expect(woundWest.age).toBe(462);
+
+    // The second pass wraps the raw error 372 back to 12, outside the
+    // precision band, so the bonus reads the incoming chain of one.
+    const launchWest = step(woundWest, true);
+    expect(launchWest.phase).toBe('flight');
+    expect(launchWest.k).toBe(12);
+
+    let settledWest = launchWest;
+    for (let i = 0; i < 60; i += 1) {
+      settledWest = step(settledWest, false);
+    }
+    expect(settledWest.phase).toBe('orbit');
+    expect(settledWest.leg).toBe(2);
+    expect(settledWest.score).toBe(275);
+    expect(settledWest.chain).toBe(2);
+    expect(settledWest.longest).toBe(2);
+    expect(settledWest.receipt).toBe('PAID 125');
+    expect(settledWest.seals).toBe(3);
+    expect(settledWest.age).toBe(0);
   });
 });
