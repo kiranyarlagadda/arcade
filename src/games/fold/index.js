@@ -41,6 +41,26 @@ function stageFrom(params) {
 }
 
 /**
+ * Host-facing params for one mount, always held as typed values.
+ * @typedef {Object} FoldParams
+ * @property {number} stage
+ * @property {boolean} sound
+ */
+
+/**
+ * Merge one host delivery over the values already held, then read the
+ * result as typed values. Keys the delivery omits keep their current
+ * value, so a sound-only update never disturbs the stage.
+ * @param {FoldParams} current
+ * @param {Record<string, unknown>} [next]
+ * @returns {FoldParams}
+ */
+function mergeParams(current, next) {
+  const merged = { ...current, ...next };
+  return { stage: stageFrom(merged), sound: Boolean(merged.sound) };
+}
+
+/**
  * @param {{ container: HTMLElement, params: Record<string, *>, element: HTMLElement }} args
  */
 export function create({ container, params, element }) {
@@ -50,7 +70,10 @@ export function create({ container, params, element }) {
   // Bests live and die with this mount: no storage, no cross-mount share.
   const bests = new Map();
 
-  let stageId = stageFrom(params);
+  // Typed host values for this mount. Sound is carried for the audio
+  // integration and a repeated stage value never drops it.
+  let current = { stage: stageFrom(params), sound: Boolean(params ? params.sound : false) };
+  let stageId = current.stage;
   let run = start(stageId);
   let selected = level(stageId).creases[0];
   let paused = false;
@@ -73,6 +96,54 @@ export function create({ container, params, element }) {
   }
 
   /**
+   * Move the mount onto one chart: the launch frame again, the first
+   * listed crease selected. Bests and the pause flag are retained, the
+   * reset is synchronous and fires exactly one running transition, and
+   * no attribute is ever written from here.
+   * @param {number} id
+   */
+  function resetStage(id) {
+    if (disposed) {
+      return;
+    }
+    stageId = id;
+    freshAttempt();
+  }
+
+  /**
+   * Accept one host delivery. Only a changed stage resets, so a repeated
+   * stage value never erases the route in progress, and every callback
+   * is processed because a later one may carry a real external change.
+   * @param {Record<string, unknown>} [next]
+   */
+  function setParams(next) {
+    if (disposed) {
+      return;
+    }
+    const merged = mergeParams(current, next);
+    const changed = merged.stage !== current.stage;
+    current = merged;
+    if (changed) {
+      resetStage(current.stage);
+    }
+  }
+
+  /**
+   * Leave the stamped ticket for the next chart. Only a live, finished
+   * run advances: the target wraps through the chart book, the element
+   * attribute records it for the host observer and the typed delivery
+   * moves the mount.
+   */
+  function advance() {
+    if (disposed || !won(run)) {
+      return;
+    }
+    const target = (run.id % levels.length) + 1;
+    element.setAttribute('stage', String(target));
+    setParams({ ...current, stage: target });
+  }
+
+  /**
    * @param {import('./view.js').Action} action
    */
   function dispatch(action) {
@@ -81,6 +152,12 @@ export function create({ container, params, element }) {
     }
     if (action.action === 'restart' || action.action === 'replay') {
       freshAttempt();
+      return;
+    }
+    // Answered before the frozen-ticket guard below: advancing is what
+    // a finished ticket asks for, and advance() re-checks the run.
+    if (action.action === 'next') {
+      advance();
       return;
     }
     if (won(run)) {
@@ -166,7 +243,7 @@ export function create({ container, params, element }) {
       case 'Enter':
       case ' ':
         if (won(run)) {
-          dispatch({ action: 'next' }); // next arrives with ticket 10
+          dispatch({ action: 'next' });
         } else {
           dispatch({ action: 'fold' });
         }
@@ -207,5 +284,5 @@ export function create({ container, params, element }) {
     view.dispose();
   }
 
-  return { restart, dispose };
+  return { setParams, advance, resetStage, restart, dispose };
 }

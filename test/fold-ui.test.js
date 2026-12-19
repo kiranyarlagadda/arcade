@@ -286,3 +286,144 @@ it('FOLD-09 routes one gesture to one fold and keeps selection on undo', () => {
   expect(hud()).toBe('1 fold · par 2');
   expect(solid()).toBe('5,2');
 });
+
+// ---- FOLD-10. The gate tours the whole navigation surface on one
+// mount: a delayed stage echo, the attribute each advance records and
+// bests outliving every stage change. Manual delivery belongs only in
+// these direct tests.
+it('FOLD-10 survives a delayed stage echo after the next move', () => {
+  const first = mountDirect(1);
+  const root = first.host.querySelector('.fold-root');
+  const solid = () => root.querySelector('[data-ink="solid"]').getAttribute('data-cell');
+  const hud = () => root.querySelector('.fold-hud').textContent;
+  const stageLine = () => root.querySelector('.fold-stage').textContent;
+  const status = () => root.querySelector('[role="status"]').textContent;
+  const key = (init) => {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    first.host.dispatchEvent(event);
+    return event;
+  };
+  const fold = (crease) => {
+    if (crease != null) {
+      root.querySelector(`[data-crease="${crease}"]`).click();
+    }
+    root.querySelector('[data-action="fold"]').click();
+  };
+
+  // ---- Win stage 1, then leave the stamped ticket with Enter on the
+  // focused host: the attribute records the next chart and the mount
+  // launches stage 2 from B2 with exactly one new running transition.
+  fold(); // V3 is the first listed crease at launch
+  expect(first.results).toEqual([
+    { name: 'fold', mode: 'stage', stats: { stage: 1, moves: 1, par: 1, score: 1000 }, best: 1000 },
+  ]);
+  first.host.focus();
+  key({ key: 'Enter' });
+  expect(first.host.getAttribute('stage')).toBe('2');
+  expect(stageLine()).toBe('Stage 2');
+  expect(solid()).toBe('2,2'); // B2
+  expect(first.states).toEqual([
+    { state: 'running' },
+    { state: 'results' },
+    { state: 'running' },
+  ]);
+
+  // ---- One fold in progress: B2 across V3 to E2 with punch ①.
+  fold('V3');
+  expect(solid()).toBe('5,2'); // E2
+  expect(root.querySelectorAll('.fold-punch-done')).toHaveLength(1);
+  expect(hud()).toBe('1 fold · par 2');
+
+  // ---- The delayed echo: the host rereads the attribute it was given
+  // and redelivers stage 2 with sound on. The repeated stage value must
+  // not erase the route in progress and must fire no transition.
+  const delivered = first.states.length;
+  first.instance.setParams({ stage: 2, sound: true });
+  expect(solid()).toBe('5,2');
+  expect(root.querySelectorAll('.fold-punch-done')).toHaveLength(1);
+  expect(hud()).toBe('1 fold · par 2');
+  expect(first.states).toHaveLength(delivered);
+
+  // ---- A real stage change: stage 3 launches at A1 with its first
+  // listed crease selected; V2 lands on reef D1, so Fold stays disabled.
+  first.instance.setParams({ stage: 3, sound: true });
+  expect(stageLine()).toBe('Stage 3');
+  expect(solid()).toBe('1,1'); // A1
+  expect(hud()).toBe('0 folds · par 4');
+  expect(root.querySelectorAll('.fold-punch-done')).toHaveLength(0);
+  expect(root.querySelector('[data-crease="V2"]').getAttribute('aria-pressed')).toBe('true');
+  expect(root.querySelector('[data-action="fold"]').disabled).toBe(true);
+  expect(status()).toBe('Reef');
+  expect(first.states).toHaveLength(4); // the reset fired exactly once
+
+  // ---- Restart clears the attempt but never the stage: still 3.
+  key({ key: 'r' });
+  expect(stageLine()).toBe('Stage 3');
+  expect(solid()).toBe('1,1');
+  expect(hud()).toBe('0 folds · par 4');
+
+  // ---- The last collection: twelve printed inputs stamp all three
+  // offices and dock at F6, then First Crossing wraps to the first chart.
+  first.instance.setParams({ stage: 8 });
+  expect(stageLine()).toBe('Stage 8');
+  for (const crease of [
+    'V2', 'V2', 'V1', 'H3', 'V2', 'V4', 'H5', 'H3', 'H2', 'H2', 'H3', 'H5',
+  ]) {
+    fold(crease);
+  }
+  expect(first.results).toHaveLength(2);
+  expect(first.results[1]).toEqual({
+    name: 'fold',
+    mode: 'stage',
+    stats: { stage: 8, moves: 12, par: 12, score: 1000 },
+    best: 1000,
+  });
+  const crossing = root.querySelector('[data-action="next"]');
+  expect(crossing.textContent).toBe('First Crossing');
+  crossing.click();
+  expect(first.host.getAttribute('stage')).toBe('1');
+  expect(stageLine()).toBe('Stage 1');
+  expect(solid()).toBe('1,3'); // A3
+
+  // ---- Rewin the first chart at par: the better fare is kept.
+  fold(); // V3 again
+  expect(first.results).toHaveLength(3);
+  expect(first.results[2]).toEqual({
+    name: 'fold',
+    mode: 'stage',
+    stats: { stage: 1, moves: 1, par: 1, score: 1000 },
+    best: 1000,
+  });
+
+  // ---- Back to Elbow: a par win, a visit to Return Mail, then the
+  // longer route home — bests outlive every stage change.
+  first.instance.setParams({ stage: 2 });
+  fold('V3'); // B2 to E2 with punch ①
+  fold('H3'); // E5 docked with every punch
+  expect(first.results).toHaveLength(4);
+  expect(first.results[3]).toEqual({
+    name: 'fold',
+    mode: 'stage',
+    stats: { stage: 2, moves: 2, par: 2, score: 1000 },
+    best: 1000,
+  });
+
+  first.instance.setParams({ stage: 3 }); // the visit to Return Mail
+  expect(stageLine()).toBe('Stage 3');
+  first.instance.setParams({ stage: 2 }); // and back to Elbow
+  expect(stageLine()).toBe('Stage 2');
+  expect(solid()).toBe('2,2'); // B2
+
+  // ---- The four-fold route: dock closed at E5, punch ① at E2, home.
+  for (const crease of ['H3', 'V3', 'H3', 'H3']) {
+    fold(crease);
+  }
+  expect(first.results).toHaveLength(5);
+  expect(first.results[4]).toEqual({
+    name: 'fold',
+    mode: 'stage',
+    stats: { stage: 2, moves: 4, par: 2, score: 850 },
+    best: 1000,
+  });
+  expect(root.querySelector('.fold-tally').textContent).toBe('850 points · best 1,000');
+});
