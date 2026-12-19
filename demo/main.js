@@ -34,9 +34,20 @@ function buildTabs(active) {
   }
 }
 
+/**
+ * The panel is built once from `game-ready`, but a game owns its params and
+ * can change them afterwards, and the element reflects that back onto itself.
+ * Every row registers a redraw keyed by the attribute it reads, so the
+ * observer at the bottom of this file can keep the panel in step.
+ */
+const panelRows = new Map();
+
+const asBoolean = (value) => value !== 'false' && value !== false;
+
 /** One row per key in the game's param schema, wired straight to attributes on the element. */
 function buildControls(schema) {
   controls.innerHTML = '';
+  panelRows.clear();
   const entries = Object.entries(schema ?? {});
   if (entries.length === 0) {
     controls.innerHTML = '<p class="hint">This game has no tweakable params.</p>';
@@ -61,8 +72,11 @@ function buildControls(schema) {
       wrap.className = 'checkbox-row';
       const checkbox = document.createElement('input');
       checkbox.type = 'checkbox';
-      checkbox.checked = currentValue !== 'false' && currentValue !== false;
+      checkbox.checked = asBoolean(currentValue);
       checkbox.addEventListener('change', () => game.setAttribute(key, String(checkbox.checked)));
+      panelRows.set(key, (raw) => {
+        checkbox.checked = asBoolean(raw ?? spec.default);
+      });
       wrap.appendChild(checkbox);
       row.appendChild(wrap);
     } else if (spec.type === 'select') {
@@ -75,16 +89,23 @@ function buildControls(schema) {
       }
       select.value = String(currentValue);
       select.addEventListener('change', () => game.setAttribute(key, select.value));
+      panelRows.set(key, (raw) => {
+        select.value = String(raw ?? spec.default);
+      });
       row.appendChild(select);
     } else if (spec.type === 'string') {
       // `name` is taken by the element itself (it picks the game), so a game
       // that wants a player name reads the `nick` attribute instead.
       const attr = key === 'name' ? 'nick' : key;
       const text = document.createElement('input');
+      const readText = (raw) => String(raw ?? (key === 'name' ? '' : spec.default ?? ''));
       text.type = 'text';
-      text.value = String(game.getAttribute(attr) ?? (key === 'name' ? '' : spec.default ?? ''));
+      text.value = readText(game.getAttribute(attr));
       text.placeholder = String(spec.default ?? '');
       text.addEventListener('change', () => game.setAttribute(attr, text.value));
+      panelRows.set(attr, (raw) => {
+        text.value = readText(raw);
+      });
       row.appendChild(text);
     } else {
       const valueSpan = document.createElement('span');
@@ -101,6 +122,11 @@ function buildControls(schema) {
       range.addEventListener('input', () => {
         valueSpan.textContent = range.value;
         game.setAttribute(key, range.value);
+      });
+      panelRows.set(key, (raw) => {
+        const value = String(raw ?? spec.default);
+        valueSpan.textContent = value;
+        range.value = value;
       });
       row.appendChild(range);
     }
@@ -138,6 +164,16 @@ function renderResult(detail) {
 
 game.addEventListener('game-ready', () => buildControls(game.paramSchema));
 game.addEventListener('game-result', (e) => renderResult(e.detail));
+
+// The game changes its own params from inside and the element reflects each
+// change back onto itself, so mirror those onto the panel. Without this the
+// controls keep showing whatever the page started with.
+const paramObserver = new MutationObserver((records) => {
+  for (const record of records) {
+    panelRows.get(record.attributeName)?.(game.getAttribute(record.attributeName));
+  }
+});
+paramObserver.observe(game, { attributes: true });
 
 buildTabs(game.getAttribute('name'));
 renderSnippet(game.getAttribute('name'));
