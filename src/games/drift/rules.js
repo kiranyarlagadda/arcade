@@ -6,6 +6,8 @@
  * wrapping every later transition relies on.
  */
 
+import { GATES } from './course.js';
+
 /**
  * @typedef {object} Input
  * @property {boolean} left Steer left.
@@ -133,4 +135,73 @@ export function targetPoint(position, gate) {
   const distance = (position.x - gate.x) * gate.nx + (position.y - gate.y) * gate.ny;
   if (distance < 0) return { x: gate.x, y: gate.y };
   return { x: gate.x - 12 * gate.nx, y: gate.y - 12 * gate.ny };
+}
+
+/**
+ * Resolve the outcome once a transition lands: sweeping the eighth gate
+ * always beats the clock, and anything still live at tick 7200 times out.
+ *
+ * @param {number} next The owed gate index after the transition.
+ * @param {number} ticks The tick count after the transition.
+ * @returns {'live'|'finish'|'timeout'} The outcome for the new state.
+ */
+function resolve(next, ticks) {
+  if (next === GATES.length) return 'finish';
+  if (ticks === 7200) return 'timeout';
+  return 'live';
+}
+
+/**
+ * Advance an ordered race by exactly one tick.
+ *
+ * A terminal run comes back untouched, identity and all. Recovery skips
+ * integration and gate sweeps entirely: the car is replanted on the last
+ * passed centre — the start line before gate one — loses every point of
+ * speed, pays exactly one recovery, and faces the gate it still owes.
+ * Otherwise the integrator runs and only the owed gate is examined; a
+ * clean sweep appends the new tick to a fresh splits array and advances
+ * once. Nothing else penalises the run: a miss merely costs the driving
+ * time it took, and recovery costs its own tick and acceleration.
+ *
+ * @param {Run} run The state before the tick.
+ * @param {Input} input The four controls held for this tick.
+ * @param {import('./course.js').Course} course The course being raced.
+ * @returns {Run} The state after the tick, or the same object once terminal.
+ */
+export function step(run, input, course) {
+  if (run.outcome !== 'live') return run;
+  const ticks = run.ticks + 1;
+
+  if (input.recover) {
+    const home = run.next === 0 ? { x: 0, y: 0 } : GATES[run.next - 1];
+    const target = GATES[run.next];
+    const h = wrap((Math.atan2(target.y - home.y, target.x - home.x) * 180) / Math.PI);
+    return {
+      ...run,
+      ticks,
+      x: home.x,
+      y: home.y,
+      h,
+      a: h,
+      v: 0,
+      recoveries: run.recoveries + 1,
+      outcome: resolve(run.next, ticks),
+    };
+  }
+
+  const moved = integrate(run, input);
+  const crossed = crosses(run, moved, GATES[run.next], course.halfWidth);
+  const next = crossed ? run.next + 1 : run.next;
+  return {
+    ...run,
+    ticks,
+    x: moved.x,
+    y: moved.y,
+    h: moved.h,
+    a: moved.a,
+    v: moved.v,
+    splits: crossed ? [...run.splits, ticks] : run.splits,
+    next,
+    outcome: resolve(next, ticks),
+  };
 }

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { COURSES, GATES } from '../src/games/drift/course.js';
-import { crosses, integrate, newRun, targetPoint, wrap } from '../src/games/drift/rules.js';
+import { crosses, integrate, newRun, step, targetPoint, wrap } from '../src/games/drift/rules.js';
 
 it('creates isolated starts and eight signed salt gates', () => {
   // Each row is [x, y, nx, ny, cue]; normals must have exact zeros.
@@ -155,4 +155,123 @@ it('sweeps signed gate planes and guides missed approaches', () => {
   // normal, before it aim at the centre. Eligibility never changes.
   expect(targetPoint({ x: -44, y: 79 }, gate6)).toEqual({ x: -50, y: 92 });
   expect(targetPoint({ x: -44, y: 81 }, gate6)).toEqual({ x: -50, y: 80 });
+});
+
+it('charges recovery once and awards the last legal finish', () => {
+  const wide = COURSES.wide;
+  const neutral = Object.freeze({ left: false, right: false, slide: false, recover: false });
+
+  // From the spawn line, neutral throttle climbs to the cap over fifty
+  // ticks, keeps rolling for ninety-four more, and sweeps gate one on
+  // tick 145.
+  let run = newRun();
+  for (let i = 0; i < 50; i += 1) run = step(run, neutral, wide);
+  expect(run.ticks).toBe(50);
+  expect(run.x).toBeCloseTo(12.75, 8);
+  expect(run.splits).toEqual([]);
+
+  for (let i = 0; i < 94; i += 1) run = step(run, neutral, wide);
+  expect(run.ticks).toBe(144);
+  expect(run.x).toBeCloseTo(59.75, 8);
+  expect(run.splits).toEqual([]);
+
+  run = step(run, neutral, wide);
+  expect(run.ticks).toBe(145);
+  expect(run.x).toBeCloseTo(60.25, 8);
+  expect(run.splits).toEqual([145]);
+  expect(run.next).toBe(1);
+
+  // Parked past gate two yet still owing gate one: the sweep crosses
+  // gate two's position, but only the owed gate is examined, so the run
+  // stays at zero passes.
+  const pastGateTwo = Object.freeze({ ...newRun(), x: 149.75, v: 50 });
+  const beyond = step(pastGateTwo, neutral, wide);
+  expect(beyond.ticks).toBe(1);
+  expect(beyond.x).toBeCloseTo(150.25, 8);
+  expect(beyond.splits).toEqual([]);
+  expect(beyond.next).toBe(0);
+
+  // Recovery ignores the held steer entirely: the car returns to the
+  // spawn line facing gate one, at rest, one recovery poorer.
+  const steering = Object.freeze({ left: false, right: true, slide: false, recover: true });
+  const rescued = step(beyond, steering, wide);
+  expect(rescued.ticks).toBe(2);
+  expect(rescued.x).toBe(0);
+  expect(rescued.y).toBe(0);
+  expect(rescued.h).toBe(0);
+  expect(rescued.a).toBe(0);
+  expect(rescued.v).toBe(0);
+  expect(rescued.recoveries).toBe(1);
+  expect(rescued.splits).toEqual([]);
+  expect(rescued.next).toBe(0);
+  expect(rescued.outcome).toBe('live');
+
+  // Mid-race recovery replants on the last passed centre and aims at the
+  // gate still owed; the very next neutral tick climbs back to v = 1.
+  const midRace = Object.freeze({ ...newRun(), ticks: 400, x: 190, y: 120, next: 2, splits: [145, 325] });
+  const sliding = Object.freeze({ left: false, right: false, slide: true, recover: true });
+  const replanted = step(midRace, sliding, wide);
+  expect(replanted.ticks).toBe(401);
+  expect(replanted.x).toBe(150);
+  expect(replanted.y).toBe(0);
+  expect(replanted.h).toBeCloseTo(70.709953781, 8);
+  expect(replanted.a).toBeCloseTo(70.709953781, 8);
+  expect(replanted.v).toBe(0);
+  expect(replanted.recoveries).toBe(1);
+  expect(replanted.splits).toEqual([145, 325]);
+  expect(replanted.next).toBe(2);
+  expect(replanted.outcome).toBe('live');
+
+  const crawl = step(replanted, neutral, wide);
+  expect(crawl.ticks).toBe(402);
+  expect(crawl.v).toBe(1);
+
+  // Seven splits deep at tick 7199, one gate from the line: neutral
+  // throttle sweeps gate eight exactly as the clock expires, and the
+  // last legal finish beats the timeout.
+  const seven = [145, 325, 545, 748, 991, 1211, 1396];
+  const atTheLine = Object.freeze({ ...newRun(), ticks: 7199, x: -239.5, y: 20, h: -180, a: -180, v: 50, next: 7, splits: seven });
+  const seedSplits = atTheLine.splits;
+  const finished = step(atTheLine, neutral, wide);
+  expect(finished.ticks).toBe(7200);
+  expect(finished.x).toBeCloseTo(-240, 8);
+  expect(finished.y).toBeCloseTo(20, 8);
+  expect(finished.next).toBe(8);
+  expect(finished.splits).toEqual([...seven, 7200]);
+  expect(finished.outcome).toBe('finish');
+  expect(finished.splits).not.toBe(seedSplits);
+  expect(seedSplits).toHaveLength(7);
+
+  // The same approach one pole-width wide of the line misses, so the
+  // clock alone resolves the run.
+  const wideMiss = Object.freeze({ ...atTheLine, y: 35 });
+  const timedOut = step(wideMiss, neutral, wide);
+  expect(timedOut.ticks).toBe(7200);
+  expect(timedOut.x).toBeCloseTo(-240, 8);
+  expect(timedOut.y).toBe(35);
+  expect(timedOut.next).toBe(7);
+  expect(timedOut.splits).toEqual(seven);
+  expect(timedOut.outcome).toBe('timeout');
+
+  // Recovering on the final tick replants on gate seven and still runs
+  // out of clock: next stays seven, so timeout, not finish.
+  const recoverOnly = Object.freeze({ left: false, right: false, slide: false, recover: true });
+  const recoveredAtLine = step(atTheLine, recoverOnly, wide);
+  expect(recoveredAtLine.ticks).toBe(7200);
+  expect(recoveredAtLine.x).toBe(-120);
+  expect(recoveredAtLine.y).toBe(20);
+  expect(recoveredAtLine.h).toBe(-180);
+  expect(recoveredAtLine.a).toBe(-180);
+  expect(recoveredAtLine.v).toBe(0);
+  expect(recoveredAtLine.recoveries).toBe(1);
+  expect(recoveredAtLine.next).toBe(7);
+  expect(recoveredAtLine.splits).toEqual(seven);
+  expect(recoveredAtLine.outcome).toBe('timeout');
+
+  // Terminal runs are frozen in place: any input returns the identical
+  // object, never a copy.
+  expect(step(finished, neutral, wide)).toBe(finished);
+  const allHands = Object.freeze({ left: true, right: true, slide: true, recover: true });
+  expect(step(finished, allHands, wide)).toBe(finished);
+  expect(step(timedOut, neutral, wide)).toBe(timedOut);
 });
