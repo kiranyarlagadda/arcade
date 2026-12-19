@@ -87,3 +87,50 @@ export function integrate(run, input) {
     v,
   };
 }
+
+/**
+ * Test whether one tick's sweep crosses one signed gate plane.
+ *
+ * The plane runs through the gate centre along the exact cardinal
+ * normal n the gate demands. Only the car centre counts: poles have
+ * zero radius and the half-width edge is inclusive. Sweeps that begin
+ * on or past the plane, end before it, or run parallel along it are
+ * rejected before any division.
+ *
+ * @param {{ x: number, y: number }} old The car centre before the tick.
+ * @param {{ x: number, y: number }} end The car centre after the tick.
+ * @param {import('./course.js').Gate} gate The single gate to examine.
+ * @param {number} halfWidth Gate half-width in metres, poles included.
+ * @returns {boolean} True when the sweep crosses the plane inside the width.
+ */
+export function crosses(old, end, gate, halfWidth) {
+  const ux = old.x - gate.x;
+  const uy = old.y - gate.y;
+  const wx = end.x - gate.x;
+  const wy = end.y - gate.y;
+  const p = ux * gate.nx + uy * gate.ny;
+  const q = wx * gate.nx + wy * gate.ny;
+  if (!(p < 0 && q >= 0)) return false;
+  const t = -p / (q - p);
+  const hx = ux + t * (wx - ux);
+  const hy = uy + t * (wy - uy);
+  return Math.abs(-gate.ny * hx + gate.nx * hy) <= halfWidth;
+}
+
+/**
+ * Point missed-approach guidance at one gate.
+ *
+ * While the car sits before the plane the target is the centre itself;
+ * once past it the target steps twelve metres back along the normal so
+ * the arrow points at the approach side. Guidance never changes
+ * eligibility: crosses decides that alone.
+ *
+ * @param {{ x: number, y: number }} position The car centre.
+ * @param {import('./course.js').Gate} gate The single gate to guide toward.
+ * @returns {{ x: number, y: number }} The guidance target.
+ */
+export function targetPoint(position, gate) {
+  const distance = (position.x - gate.x) * gate.nx + (position.y - gate.y) * gate.ny;
+  if (distance < 0) return { x: gate.x, y: gate.y };
+  return { x: gate.x - 12 * gate.nx, y: gate.y - 12 * gate.ny };
+}

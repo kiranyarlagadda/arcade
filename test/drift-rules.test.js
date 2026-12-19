@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { COURSES, GATES } from '../src/games/drift/course.js';
-import { integrate, newRun, wrap } from '../src/games/drift/rules.js';
+import { crosses, integrate, newRun, targetPoint, wrap } from '../src/games/drift/rules.js';
 
 it('creates isolated starts and eight signed salt gates', () => {
   // Each row is [x, y, nx, ny, cue]; normals must have exact zeros.
@@ -121,4 +121,38 @@ it('rotates the nose before traction and crosses the angle seam', () => {
   expect(pivotInput).toEqual({ left: false, right: true, slide: true, recover: false });
   expect(seed).toEqual({ ...newRun(), v: 50 });
   expect(seam).toEqual({ ...newRun(), h: 179, a: 179 });
+});
+
+it('sweeps signed gate planes and guides missed approaches', () => {
+  // Needle course: five-metre half-width, poles at ±5 with zero radius.
+  const needle = 5;
+  const gate1 = GATES[0];
+  const gate6 = GATES[5];
+
+  // Gate 1's plane is x = 60. The sweep crosses halfway at +5, exactly on
+  // the inclusive edge, although both endpoints sit outside the gate.
+  expect(crosses({ x: 59.8, y: 4.9 }, { x: 60.2, y: 5.1 }, gate1, needle)).toBe(true);
+
+  // Nudging both endpoints 0.01 m further out pushes the hit past the edge.
+  expect(crosses({ x: 59.8, y: 4.91 }, { x: 60.2, y: 5.11 }, gate1, needle)).toBe(false);
+
+  // Reversed travel is rejected by the signed plane, not by the width.
+  expect(crosses({ x: 60.2, y: 5.1 }, { x: 59.8, y: 4.9 }, gate1, needle)).toBe(false);
+
+  // Ending exactly on the plane at the centre still passes.
+  expect(crosses({ x: 59.5, y: 0 }, { x: 60, y: 0 }, gate1, needle)).toBe(true);
+
+  // Continuing outward from the plane is rejected before any division.
+  expect(crosses({ x: 60, y: 0 }, { x: 60.5, y: 0 }, gate1, needle)).toBe(false);
+
+  // Northbound gate 6 crosses at the opposite pole, five metres west.
+  expect(crosses({ x: -55, y: 80.25 }, { x: -55, y: 79.75 }, gate6, needle)).toBe(true);
+
+  // A sweep lying on the plane is rejected before dividing by q - p.
+  expect(crosses({ x: 60, y: -10 }, { x: 60, y: 10 }, gate1, needle)).toBe(false);
+
+  // Guidance only points: past the plane aim twelve metres back along the
+  // normal, before it aim at the centre. Eligibility never changes.
+  expect(targetPoint({ x: -44, y: 79 }, gate6)).toEqual({ x: -50, y: 92 });
+  expect(targetPoint({ x: -44, y: 81 }, gate6)).toEqual({ x: -50, y: 80 });
 });
