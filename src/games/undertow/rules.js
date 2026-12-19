@@ -92,3 +92,42 @@ export function collect(s) {
   const air = n >= 3 ? Math.max(0, s.air - 3) : s.air;
   return { ...s, taken, air };
 }
+
+/**
+ * Launches a fresh dive. Only the deck and a receipt may launch: the
+ * diver enters wet at hatch cell 40 with tick 0, the chosen chart's full
+ * tank, an empty mask and no award, while the banked totals carry
+ * through. The dive number only advances when leaving a receipt. Any
+ * other phase returns the very record handed in.
+ * @param {State} s
+ * @returns {State}
+ */
+export function launch(s) {
+  if (s.phase !== 'deck' && s.phase !== 'receipt') return s;
+  const dive = s.phase === 'receipt' ? s.dive + 1 : s.dive;
+  return { ...s, phase: 'wet', dive, x: 4, y: 0, tick: 0, air: chart(dive)[0], taken: 0, lastAward: 0 };
+}
+
+/**
+ * Settles a dive that ended at hatch cell 40 after at least one stroke
+ * cost. The award is the cargo subtotal plus twice the remaining air when
+ * any chamber is held; it joins the bank along with the chamber count and
+ * one return, and the tank and mask stay put for display. Dives one and
+ * two end on a receipt and dive three completes the expedition. Anything
+ * else returns the very record handed in, so a receipt settles only once.
+ * @param {State} s
+ * @returns {State}
+ */
+export function settle(s) {
+  if (s.phase !== 'wet' || s.x !== 4 || s.y !== 0 || s.tick < 1) return s;
+  const { n, subtotal } = cargo(s.dive, s.taken);
+  const lastAward = subtotal + (n ? 2 * s.air : 0);
+  return {
+    ...s,
+    phase: s.dive === 3 ? 'complete' : 'receipt',
+    bank: s.bank + lastAward,
+    landed: s.landed + n,
+    returns: s.returns + 1,
+    lastAward,
+  };
+}

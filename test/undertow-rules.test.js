@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { CHARTS, cellIndex, chart, species } from '../src/games/undertow/charts.js';
 import { forecast, move } from '../src/games/undertow/motion.js';
-import { cargo, collect, initial } from '../src/games/undertow/rules.js';
+import { cargo, collect, initial, launch, settle } from '../src/games/undertow/rules.js';
 
 it('UNDERTOW-01 preserves chart slots and fresh deck records', () => {
   // Two fresh deck records: distinct objects, each equal to the literal deck state.
@@ -133,4 +133,55 @@ it('UNDERTOW-03 charges each new chamber from the third exactly once', () => {
   // phase stays wet: phase decisions belong to ticket 05.
   const pressed = collect(feed({ ...wet, air: 1, taken: 65 }, '46'));
   expect([pressed.taken, pressed.air, pressed.phase]).toEqual([69, 0, 'wet']);
+});
+
+it('UNDERTOW-04 settles once and advances only on fresh launch', () => {
+  // Launch from deck enters wet at hatch cell 40 with tick 0, the Glass
+  // tank refilled, mask and award cleared, and the zero totals preserved.
+  const launched = launch(initial());
+  expect([launched.phase, launched.dive, launched.x, launched.y]).toEqual(['wet', 1, 4, 0]);
+  expect([launched.tick, launched.air, launched.taken, launched.lastAward]).toEqual([0, 32, 0, 0]);
+  expect([launched.bank, launched.landed, launched.returns]).toEqual([0, 0, 0]);
+
+  // Settling immediately at tick 0 is invalid: the very same wet object
+  // comes back and no return has been counted.
+  const settledEarly = settle(launched);
+  expect(settledEarly).toBe(launched);
+  expect(settledEarly.returns).toBe(0);
+
+  // A Glass wet at 40, tick 8, air 24, mask 3 and zero totals settles into
+  // a receipt on dive 1: 70 base + 10 pairs + 48 air = 128, two landed,
+  // one return, with the tank and mask kept for display.
+  const glass = Object.freeze({ phase: 'wet', dive: 1, x: 4, y: 0, tick: 8, air: 24, taken: 3, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const receipt = settle(glass);
+  expect(receipt.phase).toBe('receipt');
+  expect(receipt.dive).toBe(1);
+  expect(receipt.lastAward).toBe(128);
+  expect(receipt.bank).toBe(128);
+  expect(receipt.landed).toBe(2);
+  expect(receipt.returns).toBe(1);
+  expect([receipt.air, receipt.taken]).toEqual([24, 3]);
+
+  // Settling twice more is invalid: the identical receipt comes back.
+  const again = settle(receipt);
+  expect(again).toBe(receipt);
+  expect(settle(again)).toBe(receipt);
+
+  // Two launches: the fresh launch from the receipt enters Mirror at 40
+  // with tick 0, air 29, cleared mask and award, and the totals preserved;
+  // the second launch from wet is invalid and changes nothing.
+  const wetMirror = launch(receipt);
+  const mirrorAgain = launch(wetMirror);
+  expect(mirrorAgain).toBe(wetMirror);
+  expect([wetMirror.phase, wetMirror.dive, wetMirror.x, wetMirror.y]).toEqual(['wet', 2, 4, 0]);
+  expect([wetMirror.tick, wetMirror.air, wetMirror.taken, wetMirror.lastAward]).toEqual([0, 29, 0, 0]);
+  expect([wetMirror.bank, wetMirror.landed, wetMirror.returns]).toEqual([128, 2, 1]);
+
+  // An empty Mirror return at tick 2 with 27 air banks nothing: no free
+  // oxygen points, and the totals advance by the return only.
+  const emptyIn = Object.freeze({ phase: 'wet', dive: 2, x: 4, y: 0, tick: 2, air: 27, taken: 0, bank: 128, landed: 2, returns: 1, lastAward: 0 });
+  const emptyReceipt = settle(emptyIn);
+  expect(emptyReceipt.phase).toBe('receipt');
+  expect(emptyReceipt.lastAward).toBe(0);
+  expect([emptyReceipt.bank, emptyReceipt.landed, emptyReceipt.returns]).toEqual([128, 2, 2]);
 });
