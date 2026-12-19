@@ -35,7 +35,7 @@
     "test:watch": "vitest"
   },
   "devDependencies": {
-    "happy-dom": "^18.0.1",
+    "happy-dom": "20.11.15",
     "vite": "^7.3.6",
     "vitest": "^3.2.7"
   }
