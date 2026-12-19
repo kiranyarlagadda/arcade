@@ -6,6 +6,7 @@
 
 import { command, initial, schedule, step } from './rules.js';
 import { createPanel } from './view.js';
+import { mountSound } from '../../audio/sound.js';
 
 /** The registry entry: title, blurb, tags and the params schema. */
 export const meta = Object.freeze({
@@ -32,6 +33,8 @@ export const meta = Object.freeze({
 // hidden is dropped instead of replayed into the yard.
 const FRAME_CAP_MS = 250;
 const BEST_PREFIX = 'arcade:switchyard:best:';
+// The cue each station plays when a ticket leaves through it, A, B, C.
+const STATION_CUE = ['A', 'B', 'C'];
 const OUTCOME_TEXT = Object.freeze({
   misroutes: 'Two tickets left at the wrong station.',
   deadlock: 'The yard jammed solid.',
@@ -72,6 +75,26 @@ const MOUNT_CSS = `
 }
 .switchyard-start:focus-visible {
   outline: 3px solid #FFF2CF;
+  outline-offset: 2px;
+}
+.switchyard-sound {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 14px;
+  border: 1px solid #718399;
+  border-radius: 8px;
+  background: #101827;
+  color: #FFF2CF;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.switchyard-sound[aria-pressed="true"] {
+  border-color: #71E3CA;
+  color: #71E3CA;
+}
+.switchyard-sound:focus-visible {
+  outline: 3px solid #FFBB52;
   outline-offset: 2px;
 }
 .switchyard-live {
@@ -146,6 +169,14 @@ export function create({ container, params = {}, element } = {}) {
   let best = readBest(current.mode);
   let disposed = false;
 
+  // Sound: one shared instance, the local enabled state M and the Sound
+  // tap toggle, and the last sound value the host sent. Keeping the
+  // received value separate lets an unchanged host param ride through a
+  // mode change without undoing a local M toggle.
+  let soundOn = current.sound;
+  let receivedSound = current.sound;
+  const sound = mountSound(host, meta.name, soundOn);
+
   // The owned DOM: one scoped root holding the shift band, the panel and
   // the polite announcer.
   const root = document.createElement('div');
@@ -159,7 +190,13 @@ export function create({ container, params = {}, element } = {}) {
   startButton.className = 'switchyard-start';
   startButton.dataset.action = 'start';
   startButton.textContent = 'Start';
-  bar.append(startButton);
+  const soundButton = document.createElement('button');
+  soundButton.type = 'button';
+  soundButton.className = 'switchyard-sound';
+  soundButton.dataset.action = 'sound';
+  soundButton.setAttribute('aria-pressed', String(soundOn));
+  soundButton.textContent = 'Sound';
+  bar.append(startButton, soundButton);
   const live = document.createElement('p');
   live.className = 'switchyard-live';
   live.setAttribute('aria-live', 'polite');
@@ -178,7 +215,51 @@ export function create({ container, params = {}, element } = {}) {
       return;
     }
     const remaining = Math.max(0, schedule(current.mode).ms - bank);
-    panel.render(yard, phase, remaining, current.sound);
+    panel.render(yard, phase, remaining, soundOn);
+  }
+
+  function syncSoundButton() {
+    soundButton.setAttribute('aria-pressed', String(soundOn));
+  }
+
+  // Apply the enabled state. Enabling through a real gesture also unlocks
+  // synchronously: the adapter's capture-phase listener already ran and
+  // bailed while the switch was still off, so the context would otherwise
+  // stay suspended. A host param change carries no gesture and never
+  // fabricates one.
+  function setSound(on, gesture) {
+    soundOn = on;
+    sound.setEnabled(on);
+    if (gesture && on) {
+      sound.unlock();
+    }
+    syncSoundButton();
+  }
+
+  function toggleSound() {
+    setSound(!soundOn, true);
+    paint();
+  }
+
+  // One tick of sound. Committed exits are read off the pre-step board in
+  // A, B, C order: a ticket leaving through its own station rings that
+  // station's bell even when it was late, anything else rings wrong. A
+  // filled gate from the admission click follows, then the jam cue. Net
+  // points never stand in for these individual outcomes.
+  function playTick(before, after) {
+    for (let i = 1; i <= 3; i += 1) {
+      const id = before.blocks[i];
+      if (id !== null && (before.outMask & (1 << (i - 1))) !== 0) {
+        const ticket = schedule(current.mode).tickets[id - 1];
+        sound.play(ticket.dest === i ? STATION_CUE[i - 1] : 'wrong');
+      }
+    }
+    if (after.launched > before.launched) {
+      sound.play('click');
+    }
+    if (after.jam > before.jam) {
+      sound.play('jam');
+    }
   }
 
   function syncControls() {
@@ -199,6 +280,9 @@ export function create({ container, params = {}, element } = {}) {
       scheduleFrame();
     } else {
       cancelFrame();
+    }
+    if (next === 'paused') {
+      sound.stop();
     }
     syncControls();
     paint();
@@ -248,7 +332,9 @@ export function create({ container, params = {}, element } = {}) {
     const ms = schedule(current.mode).ms;
     while (bank >= ms && yard.outcome === null) {
       bank -= ms;
+      const before = yard;
       yard = step(yard);
+      playTick(before, yard);
     }
     if (yard.outcome !== null) {
       finish();
@@ -291,6 +377,7 @@ export function create({ container, params = {}, element } = {}) {
     yard = initial(current.mode);
     best = readBest(current.mode);
     live.textContent = '';
+    sound.stop();
   }
 
   function start() {
@@ -321,15 +408,21 @@ export function create({ container, params = {}, element } = {}) {
     if (disposed || (phase !== 'running' && phase !== 'paused')) {
       return;
     }
+    const before = yard;
     yard = command(yard, action);
+    // A point press that actually moved the switch clicks; a blocked
+    // dispatch never reaches here as a flip and never admits on its own.
+    if ((action === 'A' || action === 'B' || action === 'C') && yard.outMask !== before.outMask) {
+      sound.play('click');
+    }
     paint();
   }
 
   /**
    * The action one keydown drives, or null when the key is not ours to
    * take. Repeats, modified keys and an Enter or Space landing on a
-   * focused button all belong to someone else; M and the sound toggle
-   * stay reserved for a later ticket.
+   * focused button all belong to someone else. M never reaches here: it
+   * toggles sound in onKeydown before this runs.
    * @param {KeyboardEvent} event
    * @returns {string|null}
    */
@@ -375,6 +468,10 @@ export function create({ container, params = {}, element } = {}) {
       togglePause();
       return;
     }
+    if (action === 'sound') {
+      toggleSound();
+      return;
+    }
     act(action);
   }
 
@@ -397,6 +494,15 @@ export function create({ container, params = {}, element } = {}) {
     // A key only counts while focus sits inside this host.
     const active = document.activeElement;
     if (active !== null && !host.contains(active)) {
+      return;
+    }
+    // M toggles sound in any phase, outside the action map.
+    if (event.key === 'm' || event.key === 'M') {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+        return;
+      }
+      event.preventDefault();
+      toggleSound();
       return;
     }
     const action = actionForKey(event);
@@ -447,7 +553,16 @@ export function create({ container, params = {}, element } = {}) {
       }
       const next = normalize({ ...current, ...patch });
       const modeChanged = next.mode !== current.mode;
+      // Only a value the host actually changed reaches the switch. An
+      // unchanged sound param riding along with a mode change must not
+      // undo a local M toggle, so it is compared against the last
+      // received value rather than the local one.
+      const soundChanged = next.sound !== receivedSound;
       current = next;
+      if (soundChanged) {
+        receivedSound = next.sound;
+        setSound(next.sound, false);
+      }
       if (modeChanged) {
         reset();
         setPhase('idle');
@@ -465,6 +580,7 @@ export function create({ container, params = {}, element } = {}) {
       root.removeEventListener('click', onRootClick);
       host.removeEventListener('keydown', onKeydown);
       panel.dispose();
+      sound.dispose();
       root.remove();
     },
   };

@@ -1,5 +1,6 @@
 import { it, expect, vi } from 'vitest';
 
+import { mountSound } from '../src/audio/sound.js';
 import { initial, command, step } from '../src/games/switchyard/rules.js';
 import { createPanel } from '../src/games/switchyard/view.js';
 import { create } from '../src/games/switchyard/index.js';
@@ -866,6 +867,368 @@ it('matches taps to keyboard and keeps manual pause across host resume', () => {
     for (const host of [host1, host2, host3]) {
       host.remove();
     }
+    restore();
+    reducedMotion = false;
+  }
+});
+
+// The SWITCHYARD-10 gate spies on the shared sound module's mountSound.
+// The spy keeps calling the real helper for every mount it is not handed
+// a recorder for, so the real helper owns adding and removing its
+// capture-phase unlock listeners; the gate only swaps one mount's handle
+// for a disposable recorder and restores the spy afterwards.
+vi.mock('../src/audio/sound.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, mountSound: vi.fn(actual.mountSound) };
+});
+const mountSoundSpy = vi.mocked(mountSound);
+
+it('plays each committed siding once and mutes without resetting', () => {
+  reducedMotion = true;
+  // The gates above mounted through the same spy, so its history starts
+  // from this mount alone.
+  mountSoundSpy.mockClear();
+
+  // Every observer instance is recorded so the gate can prove a resize
+  // never rebuilds the panel.
+  const observers = [];
+  const realResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+
+    observe(target) {
+      this.targets.push(target);
+    }
+
+    unobserve() {}
+
+    disconnect() {
+      this.disconnected = true;
+    }
+  };
+
+  // Frames are queued by id and delivered one timestamp at a time.
+  const queue = new Map();
+  let nextFrameId = 0;
+  const realRequestFrame = globalThis.requestAnimationFrame;
+  const realCancelFrame = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => {
+    nextFrameId += 1;
+    queue.set(nextFrameId, callback);
+    return nextFrameId;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    queue.delete(id);
+  };
+
+  function restore() {
+    globalThis.ResizeObserver = realResizeObserver;
+    globalThis.requestAnimationFrame = realRequestFrame;
+    globalThis.cancelAnimationFrame = realCancelFrame;
+  }
+
+  /** Deliver the one outstanding frame; false when none is armed. */
+  function deliver(timestamp) {
+    const armed = [...queue.entries()];
+    if (armed.length !== 1) {
+      return false;
+    }
+    const [id, callback] = armed[0];
+    queue.delete(id);
+    callback(timestamp);
+    return true;
+  }
+
+  /** Send one keydown at `target`. */
+  function keydown(target, key) {
+    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  }
+
+  const host = document.createElement('div');
+  host.tabIndex = 0;
+  setSize(host, 900, 600);
+  document.body.append(host);
+  const seen = [];
+  host.addEventListener('game-state', (event) => seen.push(event.detail.state));
+
+  // The disposable recorder: one handle for the one mount this gate builds.
+  const handle = {
+    setEnabled: vi.fn(),
+    unlock: vi.fn(),
+    play: vi.fn(),
+    stop: vi.fn(),
+    dispose: vi.fn(),
+  };
+  mountSoundSpy.mockImplementationOnce(() => handle);
+
+  const plays = () => handle.play.mock.calls.map(([event]) => event);
+  const callCounts = () =>
+    [handle.setEnabled, handle.unlock, handle.play, handle.stop, handle.dispose].map(
+      (spy) => spy.mock.calls.length,
+    );
+  const stat = (name) => host.querySelector(`[data-stat="${name}"]`).textContent;
+  const point = (name) => host.querySelector(`[data-point="${name}"]`).textContent;
+  // The four sockets keep their place in the document, so this reads the
+  // board positionally: [Gate, A, B, C] with null for an empty block.
+  const board = () =>
+    [...host.querySelectorAll('[data-blocked]')].map((socket) => {
+      const id = socket.getAttribute('data-id');
+      return id === null ? null : Number(id);
+    });
+  const soundButton = () => host.querySelector('[data-action="sound"]');
+  const soundLamp = () => host.querySelector('[data-lamp="sound"]').dataset.lit;
+  const tap = (action) => host.querySelector(`[data-action="${action}"]`).click();
+  const dispatch = () => tap('dispatch');
+  const flip = (name) => tap(name);
+
+  // One tick is 2000ms of dusk: eight quarter-second frames close it.
+  let clock = 0;
+  function tick() {
+    for (let n = 0; n < 8; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+  }
+
+  try {
+    host.focus();
+    expect(document.activeElement).toBe(host);
+
+    // ---- The mount asks for one handle: the host element, this game and
+    // the sound param it was created with.
+    const game = create({ container: host, params: { mode: 'dusk', sound: false }, element: host });
+    expect(mountSoundSpy).toHaveBeenCalledTimes(1);
+    expect(mountSoundSpy).toHaveBeenNthCalledWith(1, host, 'switchyard', false);
+    expect(observers).toHaveLength(1);
+    expect(observers[0].targets).toEqual([host]);
+    expect(seen).toEqual(['idle']);
+    expect(queue.size).toBe(0);
+
+    // ---- Mounted muted: the tap and its lamp both read off.
+    expect(soundButton().getAttribute('aria-pressed')).toBe('false');
+    expect(soundLamp()).toBe('false');
+    expect(handle.setEnabled).not.toHaveBeenCalled();
+    expect(handle.unlock).not.toHaveBeenCalled();
+    expect(plays()).toEqual([]);
+
+    // ---- M enables in place: the enabled state lands on the handle and
+    // the unlock runs in the same gesture, because the adapter's capture
+    // listener already bailed while the switch was still off.
+    keydown(host, 'm');
+    expect(handle.setEnabled).toHaveBeenNthCalledWith(1, true);
+    expect(handle.unlock).toHaveBeenCalledTimes(1);
+    expect(soundButton().getAttribute('aria-pressed')).toBe('true');
+    expect(soundLamp()).toBe('true');
+    expect(plays()).toEqual([]);
+
+    // ---- Start, then one baseline frame.
+    tap('start');
+    expect(seen.at(-1)).toBe('running');
+    expect(deliver(0)).toBe(true);
+
+    // ---- Tick 0: the request arms and nothing sounds yet.
+    dispatch();
+    expect(plays()).toEqual([]);
+
+    // ---- Tick 1 admits ticket 1 into the gate: the admission alone is
+    // the click, read off the launched count and never off points.
+    tick();
+    expect(stat('tick')).toBe('1/27');
+    expect(board()).toEqual([1, null, null, null]);
+    expect(plays()).toEqual(['click']);
+
+    // ---- Tick 2 walks it to A with no exit and no admission.
+    tick();
+    expect(stat('tick')).toBe('2/27');
+    expect(board()).toEqual([null, 1, null, null]);
+    expect(point('A')).toBe('LOOP');
+    expect(plays()).toEqual(['click']);
+
+    // ---- An accepted point flip clicks on its own.
+    flip('A');
+    expect(point('A')).toBe('OUT');
+    expect(plays()).toEqual(['click', 'click']);
+
+    // ---- Tick 3 settles ticket 1 through A on time: the siding bell,
+    // 110 points, and no admission click behind it.
+    tick();
+    expect(stat('tick')).toBe('3/27');
+    expect(stat('score')).toBe('110');
+    expect(stat('streak')).toBe('1');
+    expect(board()).toEqual([null, null, null, null]);
+    expect(plays()).toEqual(['click', 'click', 'A']);
+
+    // ---- The point goes back to LOOP, and a request for a ticket that
+    // has not released is blocked: it lights nothing and clicks nothing.
+    flip('A');
+    expect(point('A')).toBe('LOOP');
+    expect(plays()).toEqual(['click', 'click', 'A', 'click']);
+    dispatch();
+    expect(plays()).toEqual(['click', 'click', 'A', 'click']);
+
+    // ---- Tick 4 runs on empty: the blocked request admitted nothing.
+    tick();
+    expect(stat('tick')).toBe('4/27');
+    expect(board()).toEqual([null, null, null, null]);
+    expect(plays()).toHaveLength(4);
+
+    // ---- Ticket 2 releases at 5, so the request arms here and the
+    // admission clicks at the next tick.
+    dispatch();
+    expect(plays()).toHaveLength(4);
+    tick();
+    expect(stat('tick')).toBe('5/27');
+    expect(board()).toEqual([2, null, null, null]);
+    expect(plays()).toEqual(['click', 'click', 'A', 'click', 'click']);
+
+    // ---- Tick 6 walks ticket 2 to A and arms ticket 3, which releases
+    // at 7 and claims the emptied gate on the next tick.
+    tick();
+    expect(stat('tick')).toBe('6/27');
+    expect(board()).toEqual([null, 2, null, null]);
+    dispatch();
+    expect(plays()).toHaveLength(5);
+    tick();
+    expect(stat('tick')).toBe('7/27');
+    expect(board()).toEqual([3, null, 2, null]);
+    expect(plays()).toHaveLength(6);
+
+    // ---- Tick 8 stacks ticket 3 at A behind ticket 2 at C. C opens and
+    // ticket 4, released at 9, requests the empty gate.
+    tick();
+    expect(stat('tick')).toBe('8/27');
+    expect(board()).toEqual([null, 3, null, 2]);
+    flip('C');
+    expect(point('C')).toBe('OUT');
+    expect(plays()).toHaveLength(7);
+    dispatch();
+    expect(plays()).toHaveLength(7);
+
+    // ---- Tick 9: ticket 2 leaves through C on time for 120, ticket 3
+    // rolls on to B, and ticket 4 claims the gate.
+    tick();
+    expect(stat('tick')).toBe('9/27');
+    expect(stat('score')).toBe('230');
+    expect(stat('streak')).toBe('2');
+    expect(board()).toEqual([4, null, 3, null]);
+    expect(plays().slice(-2)).toEqual(['C', 'click']);
+
+    // ---- B opens for ticket 3 and C goes back to LOOP now that ticket 2
+    // is gone, so the yard is clear of open points again.
+    flip('B');
+    flip('C');
+    expect(point('B')).toBe('OUT');
+    expect(point('C')).toBe('LOOP');
+    expect(plays()).toHaveLength(11);
+
+    // ---- Tick 10: ticket 3 leaves through B on time for 130 and ticket 4
+    // takes A. The gate stays empty because ticket 5 only released at 11,
+    // so the bell stands alone. B closes again before ticket 4 reaches it.
+    tick();
+    expect(stat('tick')).toBe('10/27');
+    expect(stat('score')).toBe('360');
+    expect(stat('streak')).toBe('3');
+    expect(board()).toEqual([null, 4, null, null]);
+    expect(plays().at(-1)).toBe('B');
+    flip('B');
+    expect(point('B')).toBe('LOOP');
+    dispatch();
+    expect(plays()).toHaveLength(13);
+
+    // ---- Tick 11 moves ticket 4 to B and admits ticket 5, released at 11.
+    tick();
+    expect(stat('tick')).toBe('11/27');
+    expect(board()).toEqual([5, null, 4, null]);
+    expect(plays()).toHaveLength(14);
+
+    // ---- Tick 12 lands the pair the gate reads: ticket 5 at A, ticket 4
+    // at C, the gate empty and B clear behind them.
+    tick();
+    expect(stat('tick')).toBe('12/27');
+    expect(stat('score')).toBe('360');
+    expect(board()).toEqual([null, 5, null, 4]);
+    expect(point('A')).toBe('LOOP');
+    expect(point('C')).toBe('LOOP');
+
+    // ---- The point buttons reach mask 5 and the request names ticket 6,
+    // which releases at 13.
+    flip('A');
+    flip('C');
+    expect(point('A')).toBe('OUT');
+    expect(point('C')).toBe('OUT');
+    expect(point('B')).toBe('LOOP');
+    dispatch();
+    expect(plays()).toHaveLength(16);
+
+    // ---- The window the gate reads opens here: every call before this
+    // tick belongs to the replay above, not to the committed exits.
+    handle.play.mockClear();
+    tick();
+    expect(stat('tick')).toBe('13/27');
+    expect(stat('score')).toBe('650');
+    expect(stat('streak')).toBe('5');
+    expect(board()).toEqual([6, null, null, null]);
+    // A then C in station order, then the admission, and no jam cue.
+    expect(plays()).toEqual(['A', 'C', 'click']);
+
+    // ---- A resize repaints and reflows nothing that sounds.
+    const beforeResize = callCounts();
+    game.resize();
+    game.resize();
+    expect(callCounts()).toEqual(beforeResize);
+    expect(observers).toHaveLength(1);
+
+    // ---- A host sound change reaches the handle without a reset and
+    // without inventing a gesture: the unlock stays the one M earned.
+    game.setParams({ sound: true });
+    expect(handle.setEnabled).toHaveBeenNthCalledWith(2, true);
+    expect(handle.unlock).toHaveBeenCalledTimes(1);
+    expect(soundButton().getAttribute('aria-pressed')).toBe('true');
+    expect(stat('tick')).toBe('13/27');
+    expect(stat('score')).toBe('650');
+    expect(seen.at(-1)).toBe('running');
+
+    // ---- Muting through the host muts the same shift: same tick, same
+    // score, still running.
+    game.setParams({ sound: false });
+    expect(handle.setEnabled).toHaveBeenNthCalledWith(3, false);
+    expect(handle.unlock).toHaveBeenCalledTimes(1);
+    expect(soundButton().getAttribute('aria-pressed')).toBe('false');
+    expect(soundLamp()).toBe('false');
+    expect(stat('tick')).toBe('13/27');
+    expect(stat('score')).toBe('650');
+    expect(seen.at(-1)).toBe('running');
+    expect(plays()).toEqual(['A', 'C', 'click']);
+
+    // ---- Pausing and resetting each stop the voices that are sounding.
+    const stopsBefore = handle.stop.mock.calls.length;
+    game.pause();
+    expect(seen.at(-1)).toBe('paused');
+    expect(handle.stop.mock.calls.length).toBe(stopsBefore + 1);
+
+    game.resume();
+    expect(seen.at(-1)).toBe('running');
+    const stopsAfterResume = handle.stop.mock.calls.length;
+    game.restart();
+    expect(seen.at(-1)).toBe('idle');
+    expect(stat('tick')).toBe('0/27');
+    expect(handle.stop.mock.calls.length).toBe(stopsAfterResume + 1);
+
+    // ---- Disposal is idempotent and takes the handle with it.
+    game.dispose();
+    game.dispose();
+    expect(handle.dispose).toHaveBeenCalledTimes(1);
+    expect(observers[0].disconnected).toBe(true);
+    expect(host.childNodes).toHaveLength(0);
+    expect(queue.size).toBe(0);
+  } finally {
+    host.remove();
+    mountSoundSpy.mockRestore();
     restore();
     reducedMotion = false;
   }
