@@ -15,6 +15,15 @@ const COMPACT_WIDTH = 560;
 const COMPACT_HOST_HEIGHT = '640px';
 const SLIDE_MS = 180;
 
+// The painted half of the spoken outcome line: the same four endings the
+// announcer reads, set in the panel's own type.
+const OUTCOME_HEADLINE = Object.freeze({
+  misroutes: 'Two tickets left at the wrong station.',
+  deadlock: 'The yard jammed solid.',
+  clear: 'Every ticket reached its station before dawn.',
+  timeout: 'Dawn arrived with tickets still running.',
+});
+
 // Board geometry inside the 640x480 viewBox: Gate left, A top, B right,
 // C bottom around the central clock.
 const CENTER = { x: 320, y: 240 };
@@ -176,6 +185,53 @@ const SCOPED_CSS = `
   border-left: 3px solid var(--sw-path);
   font-size: 13px;
   line-height: 1.3;
+}
+.sw-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--sw-rail);
+  border-radius: 8px;
+  background: rgba(255, 242, 207, 0.06);
+}
+.sw-results[hidden] {
+  display: none;
+}
+.sw-results-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--sw-danger);
+}
+.sw-root[data-outcome="clear"] .sw-results-title {
+  color: var(--sw-delivered);
+}
+.sw-results-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+}
+.sw-result {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 60px;
+}
+.sw-result-label {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sw-rail);
+}
+.sw-result-value {
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--sw-label);
 }
 .sw-controls {
   display: flex;
@@ -369,7 +425,7 @@ function leadBlock(state) {
  * @param {HTMLElement} container
  * @returns {{
  *   root: HTMLElement,
- *   render: (state: object, phase: string, remainingMs: number, soundOn: boolean) => void,
+ *   render: (state: object, phase: string, remainingMs: number, soundOn: boolean, report?: object|null) => void,
  *   resize: () => void,
  *   dispose: () => void,
  * }}
@@ -548,7 +604,35 @@ export function createPanel(container) {
   ticketList.dataset.layout = 'column';
   const hint = htmlEl('p', 'sw-hint');
   hint.dataset.hint = '';
-  side.append(ticketList, hint);
+
+  // --- Results band -----------------------------------------------------
+  // One band the finished run fills in; it stays out of the layout until
+  // a snapshot arrives, and never carries a control.
+  const resultsBand = htmlEl('section', 'sw-results');
+  resultsBand.dataset.results = '';
+  resultsBand.hidden = true;
+  const outcomeTitle = htmlEl('p', 'sw-results-title');
+  outcomeTitle.dataset.result = 'outcome';
+  const resultGrid = htmlEl('div', 'sw-results-grid');
+  const resultValues = {};
+  for (const [name, label] of [
+    ['score', 'Score'],
+    ['delivered', 'Delivered'],
+    ['late', 'Late'],
+    ['wrong', 'Wrong'],
+    ['unfinished', 'Unfinished'],
+    ['best', 'Record'],
+  ]) {
+    const cell = htmlEl('div', 'sw-result');
+    cell.append(htmlEl('span', 'sw-result-label', label));
+    const value = htmlEl('span', 'sw-result-value', '0');
+    value.dataset.result = name;
+    cell.append(value);
+    resultGrid.append(cell);
+    resultValues[name] = value;
+  }
+  resultsBand.append(outcomeTitle, resultGrid);
+  side.append(ticketList, hint, resultsBand);
   main.append(side);
   root.append(strip, main);
 
@@ -650,7 +734,15 @@ export function createPanel(container) {
     }
   }
 
-  function render(state, phase, remainingMs, soundOn) {
+  /**
+   * @param {object} state
+   * @param {string} phase
+   * @param {number} remainingMs
+   * @param {boolean} soundOn
+   * @param {{ stats: object, best: number|null }|null} [report] - the
+   *   finished run's snapshot; only the results phase paints it.
+   */
+  function render(state, phase, remainingMs, soundOn, report) {
     const sheet = schedule(state.mode);
     const reduced = prefersReducedMotion();
     root.dataset.phase = String(phase);
@@ -701,6 +793,22 @@ export function createPanel(container) {
 
     syncEngines(state, sheet, reduced);
     hint.textContent = hintText(state, sheet);
+
+    // The band only ever paints a snapshot it was handed: a run without
+    // one leaves it out of the layout entirely.
+    const painted = phase === 'results' && report !== null && report !== undefined;
+    resultsBand.hidden = !painted;
+    root.dataset.outcome = painted ? String(report.stats.outcome) : '';
+    if (painted) {
+      const stats = report.stats;
+      outcomeTitle.textContent = OUTCOME_HEADLINE[stats.outcome] ?? '';
+      resultValues.score.textContent = String(stats.score);
+      resultValues.delivered.textContent = String(stats.delivered);
+      resultValues.late.textContent = String(stats.late);
+      resultValues.wrong.textContent = String(stats.wrong);
+      resultValues.unfinished.textContent = String(stats.unfinished);
+      resultValues.best.textContent = report.best === null ? '—' : String(report.best);
+    }
 
     if (reduced) {
       dropSweep();

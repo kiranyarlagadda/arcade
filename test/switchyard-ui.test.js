@@ -487,7 +487,7 @@ it('preserves fractional time without replaying hidden time', () => {
     expect(results[0].detail).toEqual({
       name: 'switchyard',
       mode: 'dusk',
-      stats: { outcome: 'timeout', score: 0, delivered: 0, late: 0, wrong: 0, unfinished: 8 },
+      stats: { outcome: 'timeout', tick: 27, score: 0, delivered: 0, late: 0, wrong: 0, unfinished: 8 },
       best: null,
     });
 
@@ -1229,6 +1229,394 @@ it('plays each committed siding once and mutes without resetting', () => {
   } finally {
     host.remove();
     mountSoundSpy.mockRestore();
+    restore();
+    reducedMotion = false;
+  }
+});
+
+// The SWITCHYARD-11 gate. The first mount is built against storage that
+// throws on every access, so the record can neither be read nor written
+// and the run still has to publish exactly one result. The second mount
+// runs on a recording stand-in seeded with a record, and proves the
+// record is only ever raised, never lowered, and never written under
+// another shift's key. The third mount walks ticket 1 out of the wrong
+// station and proves the polite live region announces the routing error
+// the moment it happens, not only at the finish.
+it('publishes one immutable result snapshot per run despite storage denial', () => {
+  reducedMotion = true;
+
+  // Frames are queued by id and delivered one timestamp at a time.
+  const queue = new Map();
+  let nextFrameId = 0;
+  let lastCallback = null;
+  const realRequestFrame = globalThis.requestAnimationFrame;
+  const realCancelFrame = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => {
+    nextFrameId += 1;
+    queue.set(nextFrameId, callback);
+    lastCallback = callback;
+    return nextFrameId;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    queue.delete(id);
+  };
+
+  // Every observer instance is recorded so the gate can count them.
+  const observers = [];
+  const realResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+
+    observe(target) {
+      this.targets.push(target);
+    }
+
+    unobserve() {}
+
+    disconnect() {
+      this.disconnected = true;
+      this.targets = [];
+    }
+  };
+
+  function restore() {
+    globalThis.requestAnimationFrame = realRequestFrame;
+    globalThis.cancelAnimationFrame = realCancelFrame;
+    globalThis.ResizeObserver = realResizeObserver;
+  }
+
+  /** Deliver the one outstanding frame; false when none is armed. */
+  function deliver(timestamp) {
+    const armed = [...queue.entries()];
+    if (armed.length !== 1) {
+      return false;
+    }
+    const [id, callback] = armed[0];
+    queue.delete(id);
+    callback(timestamp);
+    return true;
+  }
+
+  function makeHost() {
+    const host = document.createElement('div');
+    host.tabIndex = 0;
+    document.body.append(host);
+    return host;
+  }
+
+  function track(host) {
+    const seen = [];
+    for (const type of ['game-state', 'game-result']) {
+      host.addEventListener(type, (event) =>
+        seen.push({ type, detail: event.detail, bubbles: event.bubbles, composed: event.composed }),
+      );
+    }
+    return seen;
+  }
+
+  const statesOf = (seen) => seen.filter((event) => event.type === 'game-state').map((event) => event.detail.state);
+  const resultsOf = (seen) => seen.filter((event) => event.type === 'game-result');
+
+  // The stand-in storage the second mount runs on: it answers reads, and
+  // records every write key so cross-mode writes are visible.
+  const records = new Map();
+  const writtenKeys = [];
+  const realStorage = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  const standIn = {
+    getItem: (key) => records.get(key) ?? null,
+    setItem: (key, value) => {
+      writtenKeys.push(key);
+      records.set(key, String(value));
+    },
+    removeItem: (key) => records.delete(key),
+  };
+
+  // Storage that throws on every access, for the denied mount.
+  const denied = {
+    getItem: () => {
+      throw new Error('storage denied');
+    },
+    setItem: () => {
+      throw new Error('storage denied');
+    },
+    removeItem: () => {
+      throw new Error('storage denied');
+    },
+  };
+
+  const hosts = [makeHost(), makeHost(), makeHost()];
+  const [host1, host2, host3] = hosts;
+  const seen1 = track(host1);
+  const seen2 = track(host2);
+  const seen3 = track(host3);
+
+  try {
+    // ---- Mount one: every storage access throws. ----------------------
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: denied });
+
+    const game1 = create({ container: host1, params: { mode: 'dusk', sound: false }, element: host1 });
+    expect(statesOf(seen1)).toEqual(['idle']);
+    expect(queue.size).toBe(0);
+
+    const startButton1 = [...host1.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === 'Start',
+    );
+    expect(startButton1).toBeDefined();
+    startButton1.click();
+    expect(statesOf(seen1)).toEqual(['idle', 'running']);
+    expect(queue.size).toBe(1);
+
+    // One baseline frame, then 216 quarter-second frames: the shift runs
+    // untouched to its last playable tick and times out.
+    expect(deliver(0)).toBe(true);
+    let clock = 0;
+    for (let n = 0; n < 216; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    expect(statesOf(seen1)).toEqual(['idle', 'running', 'results']);
+    expect(queue.size).toBe(0);
+    expect(startButton1.textContent).toBe('Retry');
+
+    const deniedResults = resultsOf(seen1);
+    expect(deniedResults).toHaveLength(1);
+    const deniedDetail = deniedResults[0].detail;
+    expect(deniedDetail).toEqual({
+      name: 'switchyard',
+      mode: 'dusk',
+      stats: { outcome: 'timeout', tick: 27, score: 0, delivered: 0, late: 0, wrong: 0, unfinished: 8 },
+      best: null,
+    });
+    // Both notification flags travel with the result.
+    expect(deniedResults[0].bubbles).toBe(true);
+    expect(deniedResults[0].composed).toBe(true);
+    // Listeners cannot mutate the published snapshot or its stats.
+    expect(Object.isFrozen(deniedDetail)).toBe(true);
+    expect(Object.isFrozen(deniedDetail.stats)).toBe(true);
+
+    // A suspension, a resize and the frame the halt retired are all
+    // inert over a finished run.
+    const stale = lastCallback;
+    game1.pause();
+    game1.resume();
+    game1.resize();
+    stale(60000);
+    expect(statesOf(seen1)).toEqual(['idle', 'running', 'results']);
+    expect(resultsOf(seen1)).toHaveLength(1);
+    expect(queue.size).toBe(0);
+
+    // The results band is on screen for the finished run, and it reads
+    // the eight tickets nobody delivered.
+    expect(host1.querySelector('[data-results]').hidden).toBe(false);
+    expect(host1.querySelector('[data-result="unfinished"]').textContent).toBe('8');
+
+    // Only a retry starts a fresh run from the results band, and the
+    // snapshot the first run published is untouched by it.
+    startButton1.click();
+    expect(statesOf(seen1)).toEqual(['idle', 'running', 'results', 'running']);
+    expect(queue.size).toBe(1);
+    expect(deniedDetail).toEqual({
+      name: 'switchyard',
+      mode: 'dusk',
+      stats: { outcome: 'timeout', tick: 27, score: 0, delivered: 0, late: 0, wrong: 0, unfinished: 8 },
+      best: null,
+    });
+    expect(deniedResults).toHaveLength(1);
+    expect(host1.querySelector('[data-action="start"]').textContent).toBe('Start');
+    expect(host1.querySelector('[data-results]').hidden).toBe(true);
+    game1.dispose();
+
+    // ---- Mount two: a working record store seeded with a record. ------
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: standIn });
+    records.set('arcade:switchyard:best:dusk', '900');
+    expect(window.localStorage.getItem('arcade:switchyard:best:dusk')).toBe('900');
+
+    const game2 = create({ container: host2, params: { mode: 'dusk', sound: false }, element: host2 });
+    expect(statesOf(seen2)).toEqual(['idle']);
+
+    const startButton2 = [...host2.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === 'Start',
+    );
+    startButton2.click();
+    expect(statesOf(seen2)).toEqual(['idle', 'running']);
+
+    // The same untouched shift: it times out and reports the stored
+    // record without writing anything.
+    expect(deliver(0)).toBe(true);
+    clock = 0;
+    for (let n = 0; n < 216; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    const first2 = resultsOf(seen2);
+    expect(first2).toHaveLength(1);
+    expect(first2[0].detail).toEqual({
+      name: 'switchyard',
+      mode: 'dusk',
+      stats: { outcome: 'timeout', tick: 27, score: 0, delivered: 0, late: 0, wrong: 0, unfinished: 8 },
+      best: 900,
+    });
+    expect(writtenKeys).toEqual([]);
+    expect(records.get('arcade:switchyard:best:dusk')).toBe('900');
+
+    // The results band reads the record the run reported.
+    expect(host2.querySelector('[data-result="best"]').textContent).toBe('900');
+
+    // One perfect dusk shift: eight on-time deliveries close the shift at
+    // tick 19 for 1130. [tick, actions] are issued during that tick's
+    // planning interval. B closes behind ticket 6 at 16 so ticket 7 can
+    // lap through to C, and A opens on ticket 8's arrival at 18, so the
+    // last pair settles together on tick 19.
+    const script = [
+      [0, ['dispatch']],
+      [2, ['A']],
+      [3, ['A']],
+      [4, ['dispatch']],
+      [6, ['dispatch']],
+      [8, ['C', 'dispatch']],
+      [9, ['B']],
+      [10, ['B', 'dispatch']],
+      [12, ['A', 'dispatch']],
+      [13, ['A']],
+      [14, ['B', 'dispatch']],
+      [16, ['B', 'dispatch']],
+      [18, ['A']],
+    ];
+    function runPerfect() {
+      startButton2.click();
+      expect(statesOf(seen2).at(-1)).toBe('running');
+      expect(deliver(0)).toBe(true);
+      clock = 0;
+      // Quarter-second frames banked so far: one tick is eight of them.
+      let banked = 0;
+      for (const [tick, actions] of script) {
+        for (let n = banked; n < tick * 8; n += 1) {
+          clock += 250;
+          expect(deliver(clock)).toBe(true);
+        }
+        banked = tick * 8;
+        for (const action of actions) {
+          host2.querySelector(`[data-action="${action}"]`).click();
+        }
+      }
+      for (let n = banked; n < 19 * 8; n += 1) {
+        clock += 250;
+        expect(deliver(clock)).toBe(true);
+      }
+    }
+
+    // ---- The retry clears the shift and raises the record. -----------
+    runPerfect();
+    expect(statesOf(seen2).at(-1)).toBe('results');
+    expect(host2.querySelector('[data-stat="tick"]').textContent).toBe('19/27');
+    expect(host2.querySelector('[data-stat="score"]').textContent).toBe('1130');
+    const second2 = resultsOf(seen2);
+    expect(second2).toHaveLength(2);
+    expect(second2[1].detail).toEqual({
+      name: 'switchyard',
+      mode: 'dusk',
+      stats: { outcome: 'clear', tick: 19, score: 1130, delivered: 8, late: 0, wrong: 0, unfinished: 0 },
+      best: 1130,
+    });
+    expect(writtenKeys).toEqual(['arcade:switchyard:best:dusk']);
+    expect(records.get('arcade:switchyard:best:dusk')).toBe('1130');
+
+    // The first snapshot still reads exactly as it was published: the
+    // retry published its own and never touched the earlier one.
+    expect(first2[0].detail).toEqual({
+      name: 'switchyard',
+      mode: 'dusk',
+      stats: { outcome: 'timeout', tick: 27, score: 0, delivered: 0, late: 0, wrong: 0, unfinished: 8 },
+      best: 900,
+    });
+    expect(second2[1].detail).not.toBe(first2[0].detail);
+
+    // ---- A higher record is never lowered. ---------------------------
+    records.set('arcade:switchyard:best:dusk', '2000');
+    runPerfect();
+    const third2 = resultsOf(seen2);
+    expect(third2).toHaveLength(3);
+    expect(third2[2].detail).toEqual({
+      name: 'switchyard',
+      mode: 'dusk',
+      stats: { outcome: 'clear', tick: 19, score: 1130, delivered: 8, late: 0, wrong: 0, unfinished: 0 },
+      best: 2000,
+    });
+    expect(writtenKeys).toHaveLength(1);
+    expect(records.get('arcade:switchyard:best:dusk')).toBe('2000');
+
+    // ---- A record that is not a whole score counts as no record. -----
+    records.set('arcade:switchyard:best:dusk', '12.5');
+    runPerfect();
+    const fourth2 = resultsOf(seen2);
+    expect(fourth2).toHaveLength(4);
+    expect(fourth2[3].detail).toEqual({
+      name: 'switchyard',
+      mode: 'dusk',
+      stats: { outcome: 'clear', tick: 19, score: 1130, delivered: 8, late: 0, wrong: 0, unfinished: 0 },
+      best: 1130,
+    });
+    expect(records.get('arcade:switchyard:best:dusk')).toBe('1130');
+
+    // Every write this gate saw belongs to the shift that earned it.
+    expect(writtenKeys).toEqual([
+      'arcade:switchyard:best:dusk',
+      'arcade:switchyard:best:dusk',
+    ]);
+    expect([...records.keys()]).toEqual(['arcade:switchyard:best:dusk']);
+    game2.dispose();
+    game2.dispose();
+    expect(observers.every((observer) => observer.disconnected)).toBe(true);
+    expect(queue.size).toBe(0);
+
+    // ---- Mount three: a routing error is announced on the polite live
+    // region the moment it happens, not only when a run finishes.
+    // Ticket 1 wants A, so leaving it through B is wrong.
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: standIn });
+    const game3 = create({ container: host3, params: { mode: 'dusk', sound: false }, element: host3 });
+    expect(statesOf(seen3)).toEqual(['idle']);
+    const startButton3 = [...host3.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === 'Start',
+    );
+    startButton3.click();
+    expect(statesOf(seen3)).toEqual(['idle', 'running']);
+    expect(deliver(0)).toBe(true);
+    clock = 0;
+    host3.querySelector('[data-action="dispatch"]').click();
+    // Twenty-four frames: three ticks pass and ticket 1 stands at B.
+    for (let n = 0; n < 24; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    expect(host3.querySelector('[data-block="2"]').getAttribute('data-id')).toBe('1');
+    expect(host3.querySelector('[aria-live="polite"]').textContent).toBe('');
+    // B opens, and eight more frames settle ticket 1 through B: wrong.
+    host3.querySelector('[data-action="B"]').click();
+    for (let n = 0; n < 8; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    expect(host3.querySelector('[aria-live="polite"]').textContent).toBe(
+      'Ticket 1 left at the wrong station.',
+    );
+    expect(statesOf(seen3)).toEqual(['idle', 'running']);
+    expect(resultsOf(seen3)).toHaveLength(0);
+    game3.dispose();
+    expect(queue.size).toBe(0);
+  } finally {
+    for (const host of hosts) {
+      host.remove();
+    }
+    if (realStorage === undefined) {
+      delete window.localStorage;
+    } else {
+      Object.defineProperty(window, 'localStorage', realStorage);
+    }
     restore();
     reducedMotion = false;
   }

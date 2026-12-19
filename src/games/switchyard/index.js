@@ -115,20 +115,37 @@ function normalize(patch) {
   };
 }
 
-/** The recorded high score for one shift, or null when there is none. */
-function readBest(mode) {
+/**
+ * The highest cleared score stored for one shift, or null when nothing
+ * usable is stored. A record has to read as a whole, non-negative score:
+ * an absent, blank, fractional, negative or nonfinite value counts as no
+ * record at all. The read is guarded on its own, so a denied store is
+ * simply no record and never stops a shift.
+ * @param {string} mode
+ * @returns {number|null}
+ */
+function bestFor(mode) {
   try {
     const raw = window.localStorage.getItem(BEST_PREFIX + mode);
-    if (raw === null) {
+    if (raw === null || raw === undefined) {
       return null;
     }
-    const value = Number(raw);
-    return Number.isFinite(value) ? value : null;
+    const text = String(raw).trim();
+    if (text === '') {
+      return null;
+    }
+    const value = Number(text);
+    if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
+      return null;
+    }
+    return value;
   } catch {
     return null;
   }
 }
 
+// The write is guarded separately from the read: a store that refuses
+// writes still reports whatever score the run earned.
 function writeBest(mode, score) {
   try {
     window.localStorage.setItem(BEST_PREFIX + mode, String(score));
@@ -156,7 +173,9 @@ export function create({ container, params = {}, element } = {}) {
 
   // The mount state: the normalised params, the live yard, the phase, the
   // two independent pause flags, the clock accumulator and its stamp, the
-  // armed frame and the generation that retires it, and the disposal guard.
+  // armed frame and the generation that retires it, the record, the latch
+  // that lets one run publish once, the snapshot that run published, and
+  // the disposal guard.
   let current = normalize(params);
   let yard = initial(current.mode);
   let phase = 'idle';
@@ -166,7 +185,9 @@ export function create({ container, params = {}, element } = {}) {
   let previous = null;
   let frameId = null;
   let generation = 0;
-  let best = readBest(current.mode);
+  let best = bestFor(current.mode);
+  let finished = false;
+  let resultDetail = null;
   let disposed = false;
 
   // Sound: one shared instance, the local enabled state M and the Sound
@@ -215,7 +236,7 @@ export function create({ container, params = {}, element } = {}) {
       return;
     }
     const remaining = Math.max(0, schedule(current.mode).ms - bank);
-    panel.render(yard, phase, remaining, soundOn);
+    panel.render(yard, phase, remaining, soundOn, resultDetail);
   }
 
   function syncSoundButton() {
@@ -241,17 +262,24 @@ export function create({ container, params = {}, element } = {}) {
     paint();
   }
 
-  // One tick of sound. Committed exits are read off the pre-step board in
-  // A, B, C order: a ticket leaving through its own station rings that
-  // station's bell even when it was late, anything else rings wrong. A
-  // filled gate from the admission click follows, then the jam cue. Net
-  // points never stand in for these individual outcomes.
+  // One tick of sound and speech. Committed exits are read off the
+  // pre-step board in A, B, C order: a ticket leaving through its own
+  // station rings that station's bell even when it was late, anything
+  // else rings wrong and is announced on the polite live region the
+  // moment it happens. A filled gate from the admission click follows,
+  // then the jam cue. Net points never stand in for these individual
+  // outcomes.
   function playTick(before, after) {
     for (let i = 1; i <= 3; i += 1) {
       const id = before.blocks[i];
       if (id !== null && (before.outMask & (1 << (i - 1))) !== 0) {
         const ticket = schedule(current.mode).tickets[id - 1];
-        sound.play(ticket.dest === i ? STATION_CUE[i - 1] : 'wrong');
+        if (ticket.dest === i) {
+          sound.play(STATION_CUE[i - 1]);
+        } else {
+          sound.play('wrong');
+          live.textContent = `Ticket ${id} left at the wrong station.`;
+        }
       }
     }
     if (after.launched > before.launched) {
@@ -344,38 +372,53 @@ export function create({ container, params = {}, element } = {}) {
     scheduleFrame();
   }
 
+  // One run publishes exactly one result. The terminal phase, the halted
+  // clock and the latch all land before any listener runs, and the
+  // snapshot is built and frozen before it reaches anybody, so a later
+  // retry can never reach back into the detail it already published.
   function finish() {
+    if (disposed || finished) {
+      return;
+    }
+    finished = true;
     const sheet = schedule(current.mode);
+    // Only a clear earns a record, a record only ever climbs, and a
+    // denied write still leaves the earned score to be reported.
     if (yard.outcome === 'clear' && (best === null || yard.score > best)) {
       best = yard.score;
       writeBest(current.mode, best);
     }
-    const unfinished = sheet.tickets.length - yard.delivered - yard.wrong;
-    live.textContent = `${OUTCOME_TEXT[yard.outcome]} Score ${yard.score}. Delivered ${yard.delivered}. Late ${yard.late}. Wrong ${yard.wrong}. Unfinished ${unfinished}.`;
-    setPhase('results');
-    emit('game-result', {
+    const detail = Object.freeze({
       name: meta.name,
       mode: current.mode,
-      stats: {
+      stats: Object.freeze({
         outcome: yard.outcome,
+        tick: yard.tick,
         score: yard.score,
         delivered: yard.delivered,
         late: yard.late,
         wrong: yard.wrong,
-        unfinished,
-      },
+        unfinished: sheet.tickets.length - yard.delivered - yard.wrong,
+      }),
       best,
     });
+    resultDetail = detail;
+    live.textContent = `${OUTCOME_TEXT[yard.outcome]} Score ${detail.stats.score}. Delivered ${detail.stats.delivered}. Late ${detail.stats.late}. Wrong ${detail.stats.wrong}. Unfinished ${detail.stats.unfinished}.`;
+    setPhase('results');
+    emit('game-result', detail);
   }
 
-  // A reset clears the manual pause and the clock, never the host
-  // suspension, and every record belongs to the shift now in play.
+  // A reset clears the manual pause, the clock, the latch and the last
+  // published snapshot, never the host suspension, and every record
+  // belongs to the shift now in play.
   function reset() {
     manualPaused = false;
     bank = 0;
     previous = null;
     yard = initial(current.mode);
-    best = readBest(current.mode);
+    best = bestFor(current.mode);
+    finished = false;
+    resultDetail = null;
     live.textContent = '';
     sound.stop();
   }
