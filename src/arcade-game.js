@@ -75,6 +75,7 @@ export const GAMES = {
   blueprint: () => import('./games/blueprint.js'),
   cascade: () => import('./games/cascade.js'),
   volley: () => import('./games/volley.js'),
+  fold: () => import('./games/fold.js'),
 };
 
 export const GAME_NAMES = Object.keys(GAMES);

@@ -598,3 +598,163 @@ it('FOLD-11 interrupts a moving leaf without rolling back ink or replaying sound
     globalThis.matchMedia = originalMatchMedia;
   }
 });
+
+// ---- FOLD-12. The gate drives the real host: the lazily registered
+// <arcade-game> element, real attribute observation through its internal
+// MutationObserver, and the real shared sound module. FOLD-11 left that
+// module wrapped in a spy, so the real implementation goes back on first.
+it('FOLD-12 mounts two lazy ferries and preserves the first move through real observation', async () => {
+  // Real audio restored: the spy keeps calling the real mountSound.
+  const actualAudio = await vi.importActual('../src/audio/sound.js');
+  mountSoundSpy.mockImplementation(actualAudio.mountSound);
+
+  // The real host registers <arcade-game> and exports the roster.
+  const { GAME_INFO, GAME_NAMES } = await import('../src/index.js');
+
+  // ---- One fold name in the roster and picker copy matching the game.
+  expect(GAME_NAMES.filter((name) => name === 'fold')).toEqual(['fold']);
+  expect(GAME_INFO.fold).toEqual({
+    title: 'Fold Ferry',
+    tag: 'puzzle',
+    blurb: 'I fold a paper sea to stamp every ticket and ferry the mail home.',
+  });
+
+  // ---- Two lazy ferries: listeners attached before the elements go on
+  // the page, each awaited exactly once.
+  const first = document.createElement('arcade-game');
+  first.setAttribute('name', 'fold');
+  first.setAttribute('stage', '1');
+  first.setAttribute('sound', 'false');
+  const second = document.createElement('arcade-game');
+  second.setAttribute('name', 'fold');
+  second.setAttribute('stage', '2');
+  second.setAttribute('sound', 'false');
+
+  const firstReadies = [];
+  const secondReadies = [];
+  let resolveFirstReady;
+  let resolveSecondReady;
+  const firstReady = new Promise((resolve) => {
+    resolveFirstReady = resolve;
+  });
+  const secondReady = new Promise((resolve) => {
+    resolveSecondReady = resolve;
+  });
+  first.addEventListener('game-ready', (event) => {
+    firstReadies.push(event.detail);
+    resolveFirstReady(event);
+  });
+  second.addEventListener('game-ready', (event) => {
+    secondReadies.push(event.detail);
+    resolveSecondReady(event);
+  });
+
+  document.body.appendChild(first);
+  document.body.appendChild(second);
+  await firstReady;
+  await secondReady;
+  expect(firstReadies).toHaveLength(1);
+  expect(secondReadies).toHaveLength(1);
+  expect(firstReadies[0].name).toBe('fold');
+  expect(GAME_INFO.fold.title).toBe(firstReadies[0].meta.title);
+  expect(GAME_INFO.fold.blurb).toBe(firstReadies[0].meta.blurb);
+  expect(GAME_INFO.fold.tag).toBe(firstReadies[0].meta.tags[0]);
+
+  // ---- Helpers reading the two ferries through their own DOM.
+  const ink = (el) => el.querySelector('[data-ink="solid"]').getAttribute('data-cell');
+  const folds = (el) => el.querySelector('.fold-hud').textContent;
+  const punches = (el) => el.querySelectorAll('.fold-punch-done').length;
+  const results = [];
+  first.addEventListener('game-result', (event) => results.push(event));
+
+  // ---- The first Fold: stage 1, V3 is the launch selection, and the
+  // single fold docks at par for the full 1,000 points.
+  first.querySelector('[data-action="fold"]').click();
+  expect(results).toHaveLength(1);
+  const won = results[0];
+  expect(won.bubbles).toBe(true);
+  expect(won.composed).toBe(true);
+  expect(won.detail).toEqual({
+    name: 'fold',
+    mode: 'stage',
+    stats: { stage: 1, moves: 1, par: 1, score: 1000 },
+    best: 1000,
+  });
+
+  // ---- The stamped ticket: Next advances the ferry, and the Fold of
+  // the new chart is committed in the very same task, before any
+  // observer delivery can arrive. A test-only observer on the stage
+  // attribute proves the real delivery; a subsequent task lets the
+  // element's own observer finish before the readings below.
+  let resolveStageDelivered;
+  const stageDelivered = new Promise((resolve) => {
+    resolveStageDelivered = resolve;
+  });
+  const stageObserver = new MutationObserver(() => resolveStageDelivered());
+  stageObserver.observe(first, { attributes: true, attributeFilter: ['stage'] });
+
+  const next = () => first.querySelector('[data-action="next"]').click();
+  const foldNow = () => first.querySelector('[data-action="fold"]').click();
+  const settleTask = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  next();
+  foldNow();
+  await stageDelivered;
+  await settleTask();
+
+  // ---- The first ferry kept its first move through the real echo:
+  // E2 with punch ① at move 1. The second ferry never moved: B2/0.
+  expect(ink(first)).toBe('5,2');
+  expect(punches(first)).toBe(1);
+  expect(folds(first)).toBe('1 fold · par 2');
+  expect(ink(second)).toBe('2,2');
+  expect(punches(second)).toBe(0);
+  expect(folds(second)).toBe('0 folds · par 2');
+
+  // ---- Sound flips across real deliveries and resets nothing: the
+  // ferry in progress keeps its fold, the pristine one keeps B2/0.
+  first.setAttribute('sound', 'true');
+  await settleTask();
+  expect(ink(first)).toBe('5,2');
+  expect(punches(first)).toBe(1);
+  expect(folds(first)).toBe('1 fold · par 2');
+  expect(ink(second)).toBe('2,2');
+  expect(folds(second)).toBe('0 folds · par 2');
+
+  first.setAttribute('sound', 'false');
+  await settleTask();
+  expect(ink(first)).toBe('5,2');
+  expect(punches(first)).toBe(1);
+  expect(folds(first)).toBe('1 fold · par 2');
+  expect(ink(second)).toBe('2,2');
+  expect(folds(second)).toBe('0 folds · par 2');
+
+  // ---- Removal disposes the first ferry and leaves no owned root.
+  // Re-appending the same element keeps its recorded stage attribute,
+  // so the fresh mount launches Elbow at B2/0 with a single root.
+  first.remove();
+  expect(first.querySelector('.fold-root')).toBeNull();
+  expect(first.querySelector('style')).toBeNull();
+
+  const remountReadies = [];
+  let resolveRemountReady;
+  const remountReady = new Promise((resolve) => {
+    resolveRemountReady = resolve;
+  });
+  first.addEventListener('game-ready', (event) => {
+    remountReadies.push(event.detail);
+    resolveRemountReady(event);
+  });
+  document.body.appendChild(first);
+  await remountReady;
+  expect(remountReadies).toHaveLength(1);
+
+  expect(first.querySelectorAll('.fold-root')).toHaveLength(1);
+  expect(ink(first)).toBe('2,2');
+  expect(punches(first)).toBe(0);
+  expect(folds(first)).toBe('0 folds · par 2');
+
+  // ---- Both ferries come off the page.
+  second.remove();
+  first.remove();
+});
