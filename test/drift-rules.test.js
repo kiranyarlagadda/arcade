@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { COURSES, GATES } from '../src/games/drift/course.js';
-import { newRun, wrap } from '../src/games/drift/rules.js';
+import { integrate, newRun, wrap } from '../src/games/drift/rules.js';
 
 it('creates isolated starts and eight signed salt gates', () => {
   // Each row is [x, y, nx, ny, cue]; normals must have exact zeros.
@@ -63,4 +63,62 @@ it('creates isolated starts and eight signed salt gates', () => {
   for (let i = 0; i < degrees.length; i += 1) {
     expect(wrap(degrees[i])).toBe(expected[i]);
   }
+});
+
+it('rotates the nose before traction and crosses the angle seam', () => {
+  // Trace one: origin facing east at v=50. Right and slide together swing
+  // the nose first; travel lags behind and the car only creeps forward.
+  const seed = Object.freeze({ ...newRun(), v: 50 });
+  const slideRight = Object.freeze({ left: false, right: true, slide: true, recover: false });
+  const first = integrate(seed, slideRight);
+  expect(first.h).toBe(4);
+  expect(first.a).toBeCloseTo(0.4, 8);
+  expect(first.v).toBe(49);
+  expect(first.x).toBeCloseTo(0.489988059, 8);
+  expect(first.y).toBeCloseTo(0.003420818, 8);
+  expect(Object.keys(first).sort()).toEqual(['a', 'h', 'v', 'x', 'y']);
+  expect(first).not.toBe(seed);
+
+  // Slide released, right still held: the nose keeps turning, travel
+  // catches up and speed climbs back to the cap.
+  const rightOnly = Object.freeze({ left: false, right: true, slide: false, recover: false });
+  const second = integrate(first, rightOnly);
+  expect(second.h).toBe(6);
+  expect(second.a).toBeCloseTo(2.266666667, 8);
+  expect(second.v).toBe(50);
+
+  // Trace two: the seam. At h = a = 179 at rest both directions cancel the
+  // steer, then right alone pushes the nose past 180 into negative degrees.
+  const seam = Object.freeze({ ...newRun(), h: 179, a: 179 });
+  const bothWays = Object.freeze({ left: true, right: true, slide: true, recover: false });
+  const pivot = integrate(seam, bothWays);
+  expect(pivot.h).toBe(179);
+  expect(pivot.a).toBe(179);
+  expect(pivot.v).toBe(0);
+
+  const release = Object.freeze({ left: false, right: true, slide: false, recover: false });
+  const crossed = integrate(pivot, release);
+  expect(crossed.h).toBe(-179);
+  expect(crossed.a).toBeCloseTo(179.666666667, 8);
+  expect(crossed.v).toBe(1);
+
+  // At rest, right and slide alone still swing the nose four degrees and
+  // displace nothing.
+  const still = Object.freeze(newRun());
+  const pivotInput = Object.freeze({ left: false, right: true, slide: true, recover: false });
+  const swing = integrate(still, pivotInput);
+  expect(swing.h).toBe(4);
+  expect(swing.a).toBeCloseTo(0.4, 8);
+  expect(swing.v).toBe(0);
+  expect(swing.x).toBe(0);
+  expect(swing.y).toBe(0);
+
+  // Frozen inputs and runs are never written to; every tick is fresh state.
+  expect(slideRight).toEqual({ left: false, right: true, slide: true, recover: false });
+  expect(rightOnly).toEqual({ left: false, right: true, slide: false, recover: false });
+  expect(bothWays).toEqual({ left: true, right: true, slide: true, recover: false });
+  expect(release).toEqual({ left: false, right: true, slide: false, recover: false });
+  expect(pivotInput).toEqual({ left: false, right: true, slide: true, recover: false });
+  expect(seed).toEqual({ ...newRun(), v: 50 });
+  expect(seam).toEqual({ ...newRun(), h: 179, a: 179 });
 });
