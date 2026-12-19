@@ -138,3 +138,34 @@ export function step(run, c) {
     frames: Object.freeze([...run.frames, predicted.frame]),
   });
 }
+
+/**
+ * Count the committed folds still on the route: every frame after the
+ * launch frame, read straight from the frozen history.
+ * @param {Run} run
+ * @returns {number}
+ */
+export function moves(run) {
+  return run.frames.length - 1;
+}
+
+/**
+ * Rewind one committed fold. A launch run and a finished run both hand
+ * back the identical reference; any other run freezes a new record whose
+ * frames array is a slice through the penultimate frame. The immutable
+ * frames are reused as they stand — punches are never decremented, no
+ * shared stack is mutated and no selection is stored on a frame — so the
+ * restored route keeps the exact position, stamp count and incoming
+ * crease each saved frame already recorded.
+ * @param {Run} run
+ * @returns {Run}
+ */
+export function undo(run) {
+  if (moves(run) === 0 || won(run)) {
+    return run;
+  }
+  return Object.freeze({
+    id: run.id,
+    frames: Object.freeze(run.frames.slice(0, run.frames.length - 1)),
+  });
+}

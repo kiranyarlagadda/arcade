@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { levels, level } from '../src/games/fold/levels.js';
-import { start, landing, preview, step } from '../src/games/fold/rules.js';
+import { start, landing, preview, step, moves, undo, won } from '../src/games/fold/rules.js';
 
 it('FOLD-01 compiles eight immutable charts in printed order', () => {
   // Eight charts in printed order with the authored pars and titles.
@@ -158,4 +158,59 @@ it('FOLD-03 stamps only the next office once per route', () => {
   // Stage 3 launch V2 reflects onto reef D1, so the step hands back the
   // identical run object by reference.
   expect(step(mail, 'V2')).toBe(mail);
+});
+
+it('FOLD-04 restores the previous frame across a stamp and a branch', () => {
+  // Stage 2 — Elbow — opens at B2 with office E2; stage 1 — First Press —
+  // opens at A3 with no offices.
+  const launch = start(2);
+  const stamped = step(launch, 'V3');
+  const returned = step(stamped, 'V3');
+
+  // The stated setup: L is the launch, P is the first V3 result and Q is
+  // another V3 result stepped on top of P.
+  expect(launch.frames.length).toBe(1);
+  expect(moves(launch)).toBe(0);
+  expect(stamped.frames.length).toBe(2);
+  expect(moves(stamped)).toBe(1);
+  expect(returned.frames.length).toBe(3);
+
+  // Q is B2 with one punch in two moves: the E2 stamp travels with the
+  // route and no fold ever decrements a punch arithmetically.
+  expect(returned.frames[2]).toEqual({ cell: [2, 2], punches: 1, via: 'V3' });
+  expect(moves(returned)).toBe(2);
+
+  // Undoing Q restores P's actual last frame E2/1/V3 by identity: the
+  // immutable frame is reused, not rebuilt.
+  const backToOne = undo(returned);
+  expect(backToOne).not.toBe(returned);
+  expect(backToOne.frames[1]).toBe(stamped.frames[1]);
+  expect(backToOne.frames[1]).toEqual({ cell: [5, 2], punches: 1, via: 'V3' });
+  expect(moves(backToOne)).toBe(1);
+
+  // Undoing again lands on B2/0/null with zero moves.
+  const atLaunch = undo(backToOne);
+  expect(atLaunch.frames[0]).toEqual({ cell: [2, 2], punches: 0, via: null });
+  expect(moves(atLaunch)).toBe(0);
+
+  // Undoing a launch run returns the same object by reference.
+  expect(undo(atLaunch)).toBe(atLaunch);
+
+  // Branching from the untouched launch with H3 lands at B5/0/H3.
+  const branch = step(launch, 'H3');
+  expect(branch.frames[1]).toEqual({ cell: [2, 5], punches: 0, via: 'H3' });
+
+  // The undo and the branch left the saved runs intact: Q still contains
+  // B2 E2 B2 and P still has length 2.
+  expect(returned.frames.map((frame) => frame.cell)).toEqual([
+    [2, 2],
+    [5, 2],
+    [2, 2],
+  ]);
+  expect(stamped.frames.length).toBe(2);
+
+  // A winning run refuses to rewind and returns the identical reference.
+  const winning = step(start(1), 'V3');
+  expect(won(winning)).toBe(true);
+  expect(undo(winning)).toBe(winning);
 });
