@@ -153,3 +153,120 @@ export function inside(p, center, radius) {
   const dy = p.y - center.y;
   return dx * dx + dy * dy <= radius * radius + 1e-8;
 }
+
+/**
+ * @typedef {object} State
+ * @property {'idle'|'results'|'orbit'|'flight'} phase current machine phase
+ * @property {number} leg zero-based leg index, 0 to 12
+ * @property {number} age orbit age in ticks
+ * @property {number} k frozen signed orbit error in ticks at release
+ * @property {number} f flight tick, 0 to 60
+ * @property {boolean} loaded whether the parcel is snagged in the saddle
+ * @property {number} seals spare seals remaining, 0 to 3
+ * @property {number} score accumulated delivery score
+ * @property {number} chain consecutive deliveries in the current shift
+ * @property {number} longest longest chain reached in the current shift
+ * @property {number} misses failed transfers in the current shift
+ * @property {string} receipt last settlement line, empty until one lands
+ */
+
+/**
+ * A fresh shift: idle on leg 0 with three spare seals and every counter zeroed.
+ * Returns a new object on every call, even for an unchanged shift.
+ * @returns {State}
+ */
+export function initial() {
+  return {
+    phase: 'idle',
+    leg: 0,
+    age: 0,
+    k: 0,
+    f: 0,
+    loaded: false,
+    seals: 3,
+    score: 0,
+    chain: 0,
+    longest: 0,
+    misses: 0,
+    receipt: '',
+  };
+}
+
+/**
+ * Spend one seal on a failed transfer, then rewind to the next approach.
+ * Leg, score and longest survive; chain clears and the receipt records why.
+ * @param {State} s state at the moment of failure
+ * @param {string} reason EMPTY, WIDE or LATE
+ * @returns {State}
+ */
+function settleFailure(s, reason) {
+  const failed = {
+    ...s,
+    seals: s.seals - 1,
+    misses: s.misses + 1,
+    chain: 0,
+    receipt: reason,
+  };
+  return resetTransfer(failed);
+}
+
+/**
+ * Clear the transfer fields and pick the next phase: results when the shift is
+ * over (no seals left, or the twelfth delivery landed), orbit otherwise.
+ * @param {State} s settled state whose transfer fields are about to clear
+ * @returns {State}
+ */
+function resetTransfer(s) {
+  const finished = s.seals === 0 || s.leg === 12;
+  return {
+    ...s,
+    phase: finished ? 'results' : 'orbit',
+    age: 0,
+    k: 0,
+    f: 0,
+    loaded: false,
+  };
+}
+
+/**
+ * One orbit tick. A press releases on the tangent and freezes the current
+ * error; otherwise the arm advances once and the last orbit edge (2P) fails
+ * LATE the instant it is reached.
+ * @param {State} s orbit state
+ * @param {boolean} press whether a queued edge fires this tick
+ * @returns {State}
+ */
+function stepOrbit(s, press) {
+  const { P } = route(s.leg);
+  if (press) {
+    return { ...s, phase: 'flight', k: offset(s.age, P), loaded: false, f: 0 };
+  }
+  const nextAge = s.age + 1;
+  if (nextAge >= 2 * P) {
+    return settleFailure(s, 'LATE');
+  }
+  return { ...s, age: nextAge };
+}
+
+/**
+ * Advance the machine one tick, consuming at most one queued edge. Every
+ * transition returns a fresh state; the input state is never mutated.
+ * @param {State} s current state
+ * @param {boolean} press whether a queued edge fires this tick
+ * @returns {State}
+ */
+export function step(s, press) {
+  switch (s.phase) {
+    case 'idle':
+    case 'results':
+      // A press starts a fresh orbit; without one the shift is unchanged.
+      return press ? { ...initial(), phase: 'orbit' } : { ...s };
+    case 'orbit':
+      return stepOrbit(s, press);
+    case 'flight':
+      // Flight progression lands in APOGEE-04; this ticket owns the launch.
+      return { ...s };
+    default:
+      throw new RangeError(`unknown apogee phase ${String(s.phase)}`);
+  }
+}

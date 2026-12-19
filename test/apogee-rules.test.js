@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ROUTE, inside, offset, point, route, targets } from '../src/games/apogee/rules.js';
+import { ROUTE, initial, inside, offset, point, route, step, targets } from '../src/games/apogee/rules.js';
 
 describe('apogee rules', () => {
   it('wraps the second pass and preserves signed route normals', () => {
@@ -80,5 +80,75 @@ describe('apogee analytic flight', () => {
     // Inclusive squared-distance containment at the origin, radius 5.
     expect(inside({ x: 3, y: 4 }, { x: 0, y: 0 }, 5)).toBe(true);
     expect(inside({ x: 3, y: 4.000001 }, { x: 0, y: 0 }, 5)).toBe(false);
+  });
+});
+
+describe('apogee state machine', () => {
+  it('consumes start separately and lets the last orbit edge beat timeout', () => {
+    // Freeze the initial input and state it literally.
+    const base = Object.freeze(initial());
+    expect(base).toEqual({
+      phase: 'idle', leg: 0, age: 0, k: 0, f: 0, loaded: false,
+      seals: 3, score: 0, chain: 0, longest: 0, misses: 0, receipt: '',
+    });
+
+    // The start press is consumed as its own step: idle -> orbit at age 0.
+    const orbit = step(base, true);
+    expect(orbit.phase).toBe('orbit');
+    expect(orbit.leg).toBe(0);
+    expect(orbit.age).toBe(0);
+    // The courier rides the orbit position for age 0 on leg 0.
+    const start = point(orbit.leg, offset(orbit.age, route(orbit.leg).P), 0);
+    expect(start.x).toBeCloseTo(160, 6);
+    expect(start.y).toBeCloseTo(140, 6);
+    // The frozen source is untouched by the start press.
+    expect(base.phase).toBe('idle');
+    expect(base.age).toBe(0);
+
+    // Ninety unpressed steps wind the arm up to age 90.
+    let wound = orbit;
+    for (let i = 0; i < 90; i += 1) {
+      wound = step(wound, false);
+    }
+    expect(wound.phase).toBe('orbit');
+    expect(wound.age).toBe(90);
+
+    // The release consumes a separate step: orbit -> flight at k = 0, f = 0.
+    const flight = step(wound, true);
+    expect(flight.phase).toBe('flight');
+    expect(flight.age).toBe(90);
+    expect(flight.k).toBe(0);
+    expect(flight.f).toBe(0);
+    expect(flight.loaded).toBe(false);
+
+    // Fork a last-edge orbit fixture: one seal, two misses, age 719.
+    const edge = Object.freeze({
+      phase: 'orbit', leg: 0, age: 719, k: 0, f: 0, loaded: false,
+      seals: 1, score: 0, chain: 0, longest: 0, misses: 2, receipt: '',
+    });
+
+    // Pressing on the final orbit tick beats the timeout and enters flight.
+    const edgeFlight = step(edge, true);
+    expect(edgeFlight.phase).toBe('flight');
+    expect(edgeFlight.k).toBe(-91);
+    expect(edgeFlight.f).toBe(0);
+    expect(edgeFlight.seals).toBe(1);
+    expect(edgeFlight.age).toBe(719);
+
+    // Letting the same tick pass settles LATE and spends the last seal.
+    const edgeLate = step(edge, false);
+    expect(edgeLate.phase).toBe('results');
+    expect(edgeLate.receipt).toBe('LATE');
+    expect(edgeLate.age).toBe(0);
+    expect(edgeLate.seals).toBe(0);
+    expect(edgeLate.misses).toBe(3);
+
+    // Neither branch mutates its frozen source ...
+    expect(edge.age).toBe(719);
+    expect(edge.seals).toBe(1);
+    expect(edge.misses).toBe(2);
+    // ... and neither branch exposes age 720.
+    expect(edgeFlight.age).not.toBe(720);
+    expect(edgeLate.age).not.toBe(720);
   });
 });
