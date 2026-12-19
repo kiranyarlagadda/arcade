@@ -4,6 +4,8 @@
  * ambient input lives here.
  */
 
+import { cellIndex, chart, species } from './charts.js';
+
 /**
  * @typedef {object} State
  * @property {'deck' | 'wet' | 'receipt' | 'lost' | 'complete'} phase
@@ -38,4 +40,55 @@ export function initial() {
     returns: 0,
     lastAward: 0,
   };
+}
+
+/**
+ * One chamber's worth of cargo: how many chambers are held, the summed
+ * base points of their cells, the pair bonus and the subtotal.
+ * @typedef {object} Cargo
+ * @property {number} n chambers held, counted from set mask bits
+ * @property {number} base sum of the held cells' depth-row base points
+ * @property {number} pairs ten points for every unordered pair of chambers
+ * @property {number} subtotal base plus pair bonus
+ */
+
+/**
+ * Reads a taken mask against a chart. Each set bit is one chamber carrying
+ * its cell's depth-row base points; the mask value itself is never a count.
+ * @param {number} dive one-based dive number, 1-3
+ * @param {number} taken seven-bit mask of collected cells
+ * @returns {Cargo}
+ */
+export function cargo(dive, taken) {
+  const cells = chart(dive)[3];
+  let n = 0;
+  let base = 0;
+  for (let i = 0; i < cells.length; i += 1) {
+    if (taken & (1 << i)) {
+      n += 1;
+      base += species(Number(cells[i][1]))[1];
+    }
+  }
+  const pairs = 5 * n * (n - 1);
+  return { n, base, pairs, subtotal: base + pairs };
+}
+
+/**
+ * Collects the specimen at the state's final coordinates. A pickup returns
+ * a fresh record and drains three extra air to pressurize the chamber once
+ * the new count reaches three, saturating at zero; an empty cell or an
+ * already held chamber returns the very record handed in. Phase decisions
+ * stay elsewhere, so air never moves the phase here.
+ * @param {State} s
+ * @returns {State}
+ */
+export function collect(s) {
+  const slot = cellIndex(s.dive, s.x, s.y);
+  if (slot < 0) return s;
+  const bit = 1 << slot;
+  if (s.taken & bit) return s;
+  const taken = s.taken | bit;
+  const { n } = cargo(s.dive, taken);
+  const air = n >= 3 ? Math.max(0, s.air - 3) : s.air;
+  return { ...s, taken, air };
 }

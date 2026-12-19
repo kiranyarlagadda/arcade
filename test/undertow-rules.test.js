@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { CHARTS, cellIndex, chart, species } from '../src/games/undertow/charts.js';
 import { forecast, move } from '../src/games/undertow/motion.js';
-import { initial } from '../src/games/undertow/rules.js';
+import { cargo, collect, initial } from '../src/games/undertow/rules.js';
 
 it('UNDERTOW-01 preserves chart slots and fresh deck records', () => {
   // Two fresh deck records: distinct objects, each equal to the literal deck state.
@@ -90,4 +90,47 @@ it('UNDERTOW-02 swims before signed paired pulses and clamps twice', () => {
   // Mirror is dive 2: period 2, upper sign -1. From 41 at tick 1, Down
   // swims to row 2 and the upper stream follows S into 32.
   expect(move(2, 1, 4, 1, 'D')).toEqual({ swimX: 4, swimY: 2, x: 3, y: 2, pushed: true });
+});
+
+it('UNDERTOW-03 charges each new chamber from the third exactly once', () => {
+  // Glass, starting post-cost air 12 with mask 0. Each feed places the
+  // diver on one isolated cell and carries forward just the air and mask
+  // from the previous result, so no further tick costs enter the run.
+  const wet = Object.freeze({ phase: 'wet', dive: 1, x: 4, y: 0, tick: 0, air: 12, taken: 0, bank: 0, landed: 0, returns: 0, lastAward: 0 });
+  const feed = (state, cell) => Object.freeze({ ...state, x: Number(cell[0]), y: Number(cell[1]) });
+
+  const firstIn = feed(wet, '28');
+  const first = collect(firstIn);
+  const secondIn = feed(first, '42');
+  const second = collect(secondIn);
+  const thirdIn = feed(second, '46');
+  const third = collect(thirdIn);
+  const fourthIn = feed(third, '46');
+  const fourth = collect(fourthIn);
+  const fifthIn = feed(fourth, '14');
+  const fifth = collect(fifthIn);
+
+  // mask and air after each feed: the third and fifth catches press three
+  // air each, and the repeated 46 presses nothing.
+  expect([first, second, third, fourth, fifth].map((s) => [s.taken, s.air]))
+    .toEqual([[64, 12], [65, 12], [69, 9], [69, 9], [85, 6]]);
+
+  // A pickup returns a fresh record; the repeated cell returns the record
+  // it was handed back unchanged.
+  expect(first).not.toBe(firstIn);
+  expect(fourth).toBe(fourthIn);
+
+  // Four chambers held: 20 + 50 + 100 + 180 base points plus the pair bonus.
+  expect(cargo(1, 85)).toEqual({ n: 4, base: 350, pairs: 60, subtotal: 410 });
+
+  // An unoccupied cell changes nothing at all.
+  const emptyIn = feed(fifth, '43');
+  const empty = collect(emptyIn);
+  expect(empty).toBe(emptyIn);
+  expect([empty.taken, empty.air]).toEqual([85, 6]);
+
+  // With air 1 and mask 65, the press at 46 saturates at zero air and the
+  // phase stays wet: phase decisions belong to ticket 05.
+  const pressed = collect(feed({ ...wet, air: 1, taken: 65 }, '46'));
+  expect([pressed.taken, pressed.air, pressed.phase]).toEqual([69, 0, 'wet']);
 });
