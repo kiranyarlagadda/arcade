@@ -1454,10 +1454,10 @@ it('publishes one immutable result snapshot per run despite storage denial', () 
     records.set('arcade:switchyard:best:dusk', '900');
     expect(window.localStorage.getItem('arcade:switchyard:best:dusk')).toBe('900');
 
-    const game2 = create({ container: host2, params: { mode: 'dusk', sound: false }, element: host2 });
+    let game2 = create({ container: host2, params: { mode: 'dusk', sound: false }, element: host2 });
     expect(statesOf(seen2)).toEqual(['idle']);
 
-    const startButton2 = [...host2.querySelectorAll('button')].find(
+    let startButton2 = [...host2.querySelectorAll('button')].find(
       (button) => button.textContent.trim() === 'Start',
     );
     startButton2.click();
@@ -1569,7 +1569,11 @@ it('publishes one immutable result snapshot per run despite storage denial', () 
     expect(records.get('arcade:switchyard:best:dusk')).toBe('2000');
 
     // ---- A record that is not a whole score counts as no record. -----
+    // A fresh mount has no remembered 2000 to mask the invalid value.
+    game2.dispose();
     records.set('arcade:switchyard:best:dusk', '12.5');
+    game2 = create({ container: host2, params: { mode: 'dusk', sound: false }, element: host2 });
+    startButton2 = host2.querySelector('[data-action="start"]');
     runPerfect();
     const fourth2 = resultsOf(seen2);
     expect(fourth2).toHaveLength(4);
@@ -1773,8 +1777,7 @@ it('loads switchyard lazily and releases every resource on removal', async () =>
     return true;
   }
 
-  // One macrotask turn is enough for happy-dom to deliver the mutation
-  // records and the lazy import queued before it.
+  // Flush a turn after the host announces readiness.
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
   const statesOf = (seen) =>
     seen.filter((event) => event.type === 'game-state').map((event) => event.detail.state);
@@ -1841,8 +1844,8 @@ it('loads switchyard lazily and releases every resource on removal', async () =>
     // observer: the mount resets to a fresh idle board at midnight's
     // 32-tick limit, and idle over idle emits no state of its own.
     el.setAttribute('mode', 'midnight');
-    await settle();
-    expect(statOf(el, 'tick')).toBe('0/32');
+    // Mutation delivery can take more than one turn under full-suite load.
+    await vi.waitFor(() => expect(statOf(el, 'tick')).toBe('0/32'));
     expect(statesOf(seen)).toEqual(['idle']);
 
     // Start, dispatch the head ticket, then one baseline frame plus five
@@ -1963,4 +1966,86 @@ it('punches delivered tickets and only advises LOOP for approaching traffic', ()
   render({ ...end, outMask: 1, blocks: [null, 7, null, null] });
   expect(hint.textContent).toBe('Leave A on LOOP for C');
   panel.dispose();
+});
+
+// Drive the mounted UI through its controls and one queued frame at a time.
+function withShift(storage, check) {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const results = [];
+  host.addEventListener('game-result', event => results.push(event.detail));
+  const frames = new Map();
+  let id = 0;
+  vi.stubGlobal('requestAnimationFrame', callback => {
+    frames.set(++id, callback);
+    return id;
+  });
+  vi.stubGlobal('cancelAnimationFrame', key => frames.delete(key));
+  const original = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  let game;
+  try {
+    game = create({ container: host, element: host });
+    const click = action => host.querySelector('[data-action="' + action + '"]').click();
+    function run({ wrong = false, late = false, idle = false } = {}) {
+      const count = results.length;
+      click('start');
+      // Send ticket 1 to B instead of A, or hold ticket 8 until tick 20.
+      const flips = { ...(wrong ? { 3: 'B', 4: 'B' } : { 2: 'A', 3: 'A' }),
+        6: 'C', 8: 'B', 10: 'B', 12: 'A', 13: 'A', 14: 'B', 16: 'B', 18: 'A' };
+      for (let n = 0; n <= 216 && results.length === count; n++) {
+        const [key, callback] = frames.entries().next().value;
+        frames.delete(key);
+        callback(n * 250);
+        if (idle || n % 8 !== 0 || results.length !== count) continue;
+        const tick = n / 8;
+        if ([0, 4, 6, 8, 10, 12, 14, late ? 20 : 16].includes(tick)) click('dispatch');
+        if (flips[tick]) click(flips[tick]);
+      }
+      expect(results).toHaveLength(count + 1);
+      return results[count];
+    }
+    check({ host, game, run });
+  } finally {
+    game?.dispose();
+    host.remove();
+    if (original) Object.defineProperty(window, 'localStorage', original);
+    else delete window.localStorage;
+    vi.unstubAllGlobals();
+  }
+}
+
+it('keeps a failed record write across retries and shift changes without leaking it', () => {
+  const key = 'arcade:switchyard:best:dusk';
+  const records = new Map([[key, '900']]);
+  const setItem = vi.fn((k, v) => records.set(k, v)).mockImplementationOnce(() => {
+    throw new Error('write denied');
+  });
+  withShift({ getItem: k => records.get(k) ?? null, setItem }, ({ game, run, host }) => {
+    expect(run().best).toBe(1130);
+    expect(setItem).toHaveBeenCalledWith(key, '1130');
+    expect(records.get(key)).toBe('900');
+    expect(run({ idle: true }).best).toBe(1130);
+    expect(host.querySelector('[data-result="best"]').textContent).toBe('1130');
+    game.setParams({ mode: 'midnight' });
+    expect(run({ idle: true }).best).toBeNull();
+    game.setParams({ mode: 'dusk' });
+    expect(run({ wrong: true })).toMatchObject({ best: 1130, stats: { score: 970 } });
+    expect(setItem.mock.calls).toEqual([[key, '1130'], [key, '1130']]);
+    expect(records.get(key)).toBe('1130');
+  });
+});
+
+it.each([
+  [0, 0, 'Every ticket reached its station before dawn.'],
+  [1, 0, 'Shift cleared with 1 misroute.'],
+  [0, 1, 'Shift cleared with 1 late delivery.'],
+  [1, 1, 'Shift cleared with 1 misroute and 1 late delivery.'],
+])('shows and announces a clear with %i wrong and %i late', (wrong, late, headline) => {
+  withShift({ getItem: () => null, setItem: vi.fn() }, ({ host, run }) => {
+    const { stats } = run({ wrong, late });
+    expect(stats).toMatchObject({ outcome: 'clear', wrong, late });
+    expect(host.querySelector('[data-result="outcome"]').textContent).toBe(headline);
+    expect(host.querySelector('[aria-live="polite"]').textContent.startsWith(headline)).toBe(true);
+  });
 });

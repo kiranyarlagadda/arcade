@@ -5,7 +5,7 @@
  */
 
 import { command, initial, schedule, step } from './rules.js';
-import { createPanel } from './view.js';
+import { createPanel, outcomeHeadline } from './view.js';
 import { mountSound } from '../../audio/sound.js';
 
 /** The registry entry: title, blurb, tags and the params schema. */
@@ -35,12 +35,6 @@ const FRAME_CAP_MS = 250;
 const BEST_PREFIX = 'arcade:switchyard:best:';
 // The cue each station plays when a ticket leaves through it, A, B, C.
 const STATION_CUE = ['A', 'B', 'C'];
-const OUTCOME_TEXT = Object.freeze({
-  misroutes: 'Two tickets left at the wrong station.',
-  deadlock: 'The yard jammed solid.',
-  clear: 'Every ticket reached its station before dawn.',
-  timeout: 'Dawn arrived with tickets still running.',
-});
 
 const MOUNT_CSS = `
 /* A tall minimum height must not force the demo grid wider via 3:2. */
@@ -189,7 +183,17 @@ export function create({ container, params = {}, element } = {}) {
   let previous = null;
   let frameId = null;
   let generation = 0;
-  let best = bestFor(current.mode);
+  // Keep records for the lifetime of this mount, even across denied reads
+  // and writes. A different shift has its own record.
+  const bests = new Map();
+  function rememberBest(mode, score) {
+    const known = bests.get(mode) ?? null;
+    if (score !== null && (known === null || score > known)) {
+      bests.set(mode, score);
+    }
+    return bests.get(mode) ?? null;
+  }
+  rememberBest(current.mode, bestFor(current.mode));
   let finished = false;
   let resultDetail = null;
   let disposed = false;
@@ -389,9 +393,12 @@ export function create({ container, params = {}, element } = {}) {
     const sheet = schedule(current.mode);
     // Only a clear earns a record, a record only ever climbs, and a
     // denied write still leaves the earned score to be reported.
-    if (yard.outcome === 'clear' && (best === null || yard.score > best)) {
-      best = yard.score;
-      writeBest(current.mode, best);
+    const stored = bestFor(current.mode);
+    let best = rememberBest(current.mode, stored);
+    if (yard.outcome === 'clear') {
+      best = rememberBest(current.mode, yard.score);
+      // A later clear can persist a previous record if its write failed.
+      if (stored === null || best > stored) writeBest(current.mode, best);
     }
     const detail = Object.freeze({
       name: meta.name,
@@ -408,7 +415,7 @@ export function create({ container, params = {}, element } = {}) {
       best,
     });
     resultDetail = detail;
-    live.textContent = `${OUTCOME_TEXT[yard.outcome]} Score ${detail.stats.score}. Delivered ${detail.stats.delivered}. Late ${detail.stats.late}. Wrong ${detail.stats.wrong}. Unfinished ${detail.stats.unfinished}.`;
+    live.textContent = `${outcomeHeadline(detail.stats)} Score ${detail.stats.score}. Delivered ${detail.stats.delivered}. Late ${detail.stats.late}. Wrong ${detail.stats.wrong}. Unfinished ${detail.stats.unfinished}.`;
     setPhase('results');
     emit('game-result', detail);
   }
@@ -421,7 +428,7 @@ export function create({ container, params = {}, element } = {}) {
     bank = 0;
     previous = null;
     yard = initial(current.mode);
-    best = bestFor(current.mode);
+    rememberBest(current.mode, bestFor(current.mode));
     finished = false;
     resultDetail = null;
     live.textContent = '';

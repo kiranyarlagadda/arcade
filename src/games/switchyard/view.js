@@ -15,14 +15,21 @@ const COMPACT_WIDTH = 560;
 const COMPACT_HEIGHT = 596;
 const SLIDE_MS = 180;
 
-// The painted half of the spoken outcome line: the same four endings the
-// announcer reads, set in the panel's own type.
+// The result panel and the polite announcement share one headline.
 const OUTCOME_HEADLINE = Object.freeze({
   misroutes: 'Two tickets left at the wrong station.',
   deadlock: 'The yard jammed solid.',
   clear: 'Every ticket reached its station before dawn.',
   timeout: 'Dawn arrived with tickets still running.',
 });
+
+export function outcomeHeadline({ outcome, wrong, late }) {
+  if (outcome !== 'clear' || (!wrong && !late)) return OUTCOME_HEADLINE[outcome] ?? '';
+  const issues = [];
+  if (wrong) issues.push('1 misroute'); // A second misroute ends the shift.
+  if (late) issues.push(`${late} late ${late === 1 ? 'delivery' : 'deliveries'}`);
+  return `Shift cleared with ${issues.join(' and ')}.`;
+}
 
 // A tight viewBox keeps the type readable even on the narrow panel.
 const CENTER = { x: 180, y: 140 };
@@ -892,7 +899,7 @@ export function createPanel(container, host = container) {
     root.dataset.outcome = painted ? String(report.stats.outcome) : '';
     if (painted) {
       const stats = report.stats;
-      outcomeTitle.textContent = OUTCOME_HEADLINE[stats.outcome] ?? '';
+      outcomeTitle.textContent = outcomeHeadline(stats);
       resultValues.score.textContent = String(stats.score);
       resultValues.delivered.textContent = String(stats.delivered);
       resultValues.late.textContent = String(stats.late);
