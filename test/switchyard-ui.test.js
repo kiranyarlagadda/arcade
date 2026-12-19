@@ -2049,3 +2049,54 @@ it.each([
     expect(host.querySelector('[aria-live="polite"]').textContent.startsWith(headline)).toBe(true);
   });
 });
+
+// SW-013: the yard paints every destination as a shape and every point as
+// a glyph inside an aria-hidden board, so the accessible tree has to hear
+// both from the ticket cards and from the flip buttons.
+it('names each ticket destination and point position for assistive technology', () => {
+  reducedMotion = false;
+  const container = document.createElement('div');
+  setSize(container, 900, 600);
+  document.body.append(container);
+  const panel = createPanel(container);
+  const root = panel.root;
+
+  // Idle dusk puts tickets 1, 2 and 3 on the strip: they want A, C and B.
+  panel.render(initial('dusk'), 'idle', 0, true);
+  const destinationName = (id) => {
+    const glyph = root.querySelector(`[data-ticket="${id}"] .sw-shape`);
+    expect(glyph).not.toBeNull();
+    expect(glyph.getAttribute('aria-hidden')).toBe(null);
+    return glyph.getAttribute('aria-label');
+  };
+  expect(destinationName(1)).toBe('Destination A');
+  expect(destinationName(2)).toBe('Destination C');
+  expect(destinationName(3)).toBe('Destination B');
+
+  // Every point starts on LOOP and each flip button says so.
+  const flipName = (action) =>
+    root.querySelector(`[data-action="${action}"]`).getAttribute('aria-label');
+  expect(flipName('A')).toBe('Flip A, point LOOP');
+  expect(flipName('B')).toBe('Flip B, point LOOP');
+  expect(flipName('C')).toBe('Flip C, point LOOP');
+
+  // Start, dispatch, then flip A and B: both names follow the yard.
+  let yard = command(initial('dusk'), 'dispatch');
+  yard = step(yard);
+  yard = command(yard, 'A');
+  yard = command(yard, 'B');
+  panel.render(yard, 'running', 1500, true);
+  expect(flipName('A')).toBe('Flip A, point OUT');
+  expect(flipName('B')).toBe('Flip B, point OUT');
+  expect(flipName('C')).toBe('Flip C, point LOOP');
+
+  // Closing B puts its name back on LOOP, and the painted button label
+  // never changes: only the name carries the position.
+  panel.render(command(yard, 'B'), 'running', 1400, true);
+  expect(flipName('B')).toBe('Flip B, point LOOP');
+  for (const action of ['A', 'B', 'C']) {
+    expect(root.querySelector(`[data-action="${action}"]`).textContent).toBe(`Flip ${action}`);
+  }
+
+  panel.dispose();
+});

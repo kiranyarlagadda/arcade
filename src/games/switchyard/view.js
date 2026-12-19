@@ -410,8 +410,11 @@ function unit(from, to) {
 }
 
 // Small destination glyph for a ticket card: circle A, triangle B, square C.
+// The shape is the card's only picture of the station, so the glyph names
+// it instead of hiding itself from assistive technology.
 function shapeGlyph(dest) {
-  const glyph = svgEl('svg', { class: 'sw-shape', viewBox: '0 0 20 20', 'aria-hidden': 'true' });
+  const glyph = svgEl('svg', { class: 'sw-shape', viewBox: '0 0 20 20', role: 'img' });
+  glyph.setAttribute('aria-label', `Destination ${BLOCK_NAMES[dest]}`);
   if (dest === 1) {
     glyph.append(svgEl('circle', { class: 'sw-engine-shape', cx: 10, cy: 10, r: 8 }));
   } else if (dest === 2) {
@@ -710,6 +713,7 @@ export function createPanel(container, host = container) {
   pauseButton.type = 'button';
   pauseButton.dataset.action = 'pause';
   controls.append(dispatchButton, pauseButton);
+  const flipButtons = new Map();
   for (const [action, block] of [
     ['A', 1],
     ['B', 2],
@@ -719,6 +723,10 @@ export function createPanel(container, host = container) {
     button.type = 'button';
     button.dataset.action = action;
     button.dataset.block = String(block);
+    // The board stays out of the accessibility tree, so the button name
+    // carries the point position its painted glyph shows.
+    button.setAttribute('aria-label', `Flip ${action}, point LOOP`);
+    flipButtons.set(action, button);
     controls.append(button);
   }
   root.append(controls);
@@ -864,7 +872,15 @@ export function createPanel(container, host = container) {
       socket.setAttribute('data-blocked', String(blocked));
       socket.setAttribute('data-active', String(lead !== null && lead.index === i));
       if (pointLabels[i] !== undefined) {
-        pointLabels[i].textContent = (state.outMask & (1 << (i - 1))) !== 0 ? 'OUT' : 'LOOP';
+        const position = (state.outMask & (1 << (i - 1))) !== 0 ? 'OUT' : 'LOOP';
+        pointLabels[i].textContent = position;
+        const flip = flipButtons.get(BLOCK_NAMES[i]);
+        if (flip !== undefined) {
+          const label = `Flip ${BLOCK_NAMES[i]}, point ${position}`;
+          if (flip.getAttribute('aria-label') !== label) {
+            flip.setAttribute('aria-label', label);
+          }
+        }
       }
     });
 
