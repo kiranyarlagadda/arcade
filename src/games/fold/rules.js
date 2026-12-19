@@ -169,3 +169,18 @@ export function undo(run) {
     frames: Object.freeze(run.frames.slice(0, run.frames.length - 1)),
   });
 }
+
+/**
+ * Price a route: zero while the ticket is unfinished, otherwise 1000 less
+ * 75 for every fold beyond the chart's par, floored at 100. Only the
+ * folds still surviving on the route are priced; best scores and events
+ * stay outside these rules.
+ * @param {Run} run
+ * @returns {number}
+ */
+export function score(run) {
+  if (!won(run)) {
+    return 0;
+  }
+  return Math.max(100, 1000 - 75 * (moves(run) - level(run.id).par));
+}

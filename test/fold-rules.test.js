@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { levels, level } from '../src/games/fold/levels.js';
-import { start, landing, preview, step, moves, undo, won } from '../src/games/fold/rules.js';
+import { start, landing, preview, step, moves, undo, won, score } from '../src/games/fold/rules.js';
 
 it('FOLD-01 compiles eight immutable charts in printed order', () => {
   // Eight charts in printed order with the authored pars and titles.
@@ -213,4 +213,69 @@ it('FOLD-04 restores the previous frame across a stamp and a branch', () => {
   const winning = step(start(1), 'V3');
   expect(won(winning)).toBe(true);
   expect(undo(winning)).toBe(winning);
+});
+
+it('FOLD-05 locks paid tickets and prices only surviving folds', () => {
+  // Stage 2 — Elbow — opens at B2 with office E2 and par 2. H3 V3 lands
+  // the closed gate E5 with zero punches at move 2: a valid square that
+  // costs one fold, unfinished and therefore unpriced.
+  let closed = step(start(2), 'H3');
+  closed = step(closed, 'V3');
+  expect(closed.frames[2]).toEqual({ cell: [5, 5], punches: 0, via: 'V3' });
+  expect(moves(closed)).toBe(2);
+  expect(won(closed)).toBe(false);
+  expect(score(closed)).toBe(0);
+
+  // H3 stamps E2/1 and the next H3 docks E5/1: four surviving folds, won,
+  // priced at 1000 - 75 * (4 - 2) = 850.
+  const stamped = step(closed, 'H3');
+  expect(stamped.frames[3]).toEqual({ cell: [5, 2], punches: 1, via: 'H3' });
+  const paid = step(stamped, 'H3');
+  expect(paid.frames[4]).toEqual({ cell: [5, 5], punches: 1, via: 'H3' });
+  expect(moves(paid)).toBe(4);
+  expect(won(paid)).toBe(true);
+  expect(score(paid)).toBe(850);
+
+  // The paid ticket is locked: preview answers 'finished' even for an
+  // unlisted label, and a legal step and an undo both hand back the
+  // identical run with the price intact.
+  expect(preview(paid, 'V9')).toEqual({ ok: false, reason: 'finished' });
+  const lockedStep = step(paid, 'H3');
+  expect(lockedStep).toBe(paid);
+  expect(score(lockedStep)).toBe(850);
+  const lockedUndo = undo(paid);
+  expect(lockedUndo).toBe(paid);
+  expect(score(lockedUndo)).toBe(850);
+
+  // Undo is free: the wasted H3 fold leaves no trace, so V3 H3 still
+  // docks in two surviving folds and prices at par.
+  let route = step(start(2), 'H3');
+  route = undo(route);
+  expect(moves(route)).toBe(0);
+  route = step(route, 'V3');
+  route = step(route, 'H3');
+  expect(moves(route)).toBe(2);
+  expect(score(route)).toBe(1000);
+
+  // Fourteen H3 folds bounce between B2 and B5 and come home to B2/0;
+  // V3 H3 then wins in sixteen folds, where 1000 - 75 * 14 = -50 floors
+  // to 100.
+  let bouncing = start(2);
+  for (let fold = 0; fold < 14; fold += 1) {
+    bouncing = step(bouncing, 'H3');
+  }
+  expect(bouncing.frames[14]).toEqual({ cell: [2, 2], punches: 0, via: 'H3' });
+  expect(moves(bouncing)).toBe(14);
+  let floored = step(bouncing, 'V3');
+  floored = step(floored, 'H3');
+  expect(moves(floored)).toBe(16);
+  expect(score(floored)).toBe(100);
+
+  // Stage 1 — First Press — docks F3 in one fold; the second V3 is
+  // refused and the route stands at F3, one move, 1000.
+  const press = step(start(1), 'V3');
+  const twice = step(press, 'V3');
+  expect(twice.frames[1]).toEqual({ cell: [6, 3], punches: 0, via: 'V3' });
+  expect(moves(twice)).toBe(1);
+  expect(score(twice)).toBe(1000);
 });
