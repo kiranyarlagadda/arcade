@@ -21,6 +21,66 @@ const transfer = (s, n) => {
   return out;
 };
 
+// Exhaustive-sweep table, stated literally per lap: the period, the
+// inclusive absolute offset limits on long legs (AB, CD) and short legs
+// (BC, DA), and the single long-leg |k| that loads the saddle but misses
+// the chute, which settles WIDE instead of EMPTY.
+const SWEEP_LAPS = [
+  { P: 360, longLimit: 8, shortLimit: 12, wideOnLong: null },
+  { P: 300, longLimit: 4, shortLimit: 7, wideOnLong: 5 },
+  { P: 240, longLimit: 2, shortLimit: 4, wideOnLong: 3 },
+];
+
+// Sweep one leg across every orbit age: seed a fresh orbit at the age with
+// three seals and zero counters, spend one separate press on the release,
+// then let the flight settle over sixty unpressed steps. The signed error
+// is enumerated independently of the module: the raw age - P/4 runs from
+// -P/4 through 3P/4-1, and P is subtracted at or above P/2.
+const sweepLeg = (leg) => {
+  const { P } = SWEEP_LAPS[Math.floor(leg / 4)];
+  const rows = [];
+  for (let age = 0; age < P; age += 1) {
+    const seed = Object.freeze({
+      phase: 'orbit', leg, age, k: 0, f: 0, loaded: false,
+      seals: 3, score: 0, chain: 0, longest: 0, misses: 0, receipt: '',
+    });
+    let settled = step(seed, true);
+    for (let i = 0; i < 60; i += 1) {
+      settled = step(settled, false);
+    }
+    let k = age - P / 4;
+    if (k >= P / 2) {
+      k -= P;
+    }
+    rows.push({ age, k, settled });
+  }
+  return rows;
+};
+
+// Drive one input stream through two shifts that each start from an
+// independent idle state with their own separate start press, comparing
+// the complete state after every identical input. Ticks count every step
+// after the start press; checkpoints land wherever the input asks.
+const replay = (program) => {
+  let left = initial();
+  let right = initial();
+  left = step(left, true);
+  right = step(right, true);
+  expect(left).toEqual(right);
+  let ticks = 0;
+  const checkpoints = [];
+  for (const input of program) {
+    left = step(left, input.press);
+    right = step(right, input.press);
+    ticks += 1;
+    expect(left).toEqual(right);
+    if (input.mark) {
+      checkpoints.push({ ticks, state: left });
+    }
+  }
+  return { state: left, ticks, checkpoints };
+};
+
 describe('apogee rules', () => {
   it('wraps the second pass and preserves signed route normals', () => {
     // Row 1: B -> C on the West Loop.
@@ -404,5 +464,186 @@ describe('apogee recovery and terminal accounting', () => {
     expect(settledWest.receipt).toBe('PAID 125');
     expect(settledWest.seals).toBe(3);
     expect(settledWest.age).toBe(0);
+  });
+});
+
+describe('apogee exhaustive sweep and deterministic replay', () => {
+  it('exhausts 3600 releases and replays a perfect 1632 tick shift', () => {
+    // The sweep: every one of the twelve legs, seeded at every orbit age
+    // of its lap, one release per seed. 4*(360+300+240) releases in all.
+    const totals = { PAID: 0, WIDE: 0, EMPTY: 0 };
+    const lapSuccess = [0, 0, 0];
+    let releases = 0;
+    for (let leg = 0; leg < 12; leg += 1) {
+      const lapIndex = Math.floor(leg / 4);
+      const lap = SWEEP_LAPS[lapIndex];
+      const rows = sweepLeg(leg);
+      expect(rows).toHaveLength(lap.P);
+      releases += rows.length;
+
+      // The independent wrap spans the full signed range, and the half
+      // turn lands on -P/2 rather than +P/2.
+      const ks = rows.map((row) => row.k);
+      expect(Math.min(...ks)).toBe(-lap.P / 2);
+      expect(Math.max(...ks)).toBe(lap.P / 2 - 1);
+
+      for (const row of rows) {
+        const longLeg = leg % 4 === 0 || leg % 4 === 2;
+        const limit = longLeg ? lap.longLimit : lap.shortLimit;
+        const abs = Math.abs(row.k);
+        let kind;
+        if (abs <= limit) {
+          kind = 'PAID';
+          lapSuccess[lapIndex] += 1;
+        } else if (longLeg && lap.wideOnLong !== null && abs === lap.wideOnLong) {
+          kind = 'WIDE';
+        } else {
+          kind = 'EMPTY';
+        }
+        totals[kind] += 1;
+
+        const { settled } = row;
+        if (kind === 'PAID') {
+          // Fresh counters on every seed: the award is the flat fare plus
+          // the tip only inside the one-tick precision band.
+          expect(settled.receipt).toBe(Math.abs(row.k) <= 1 ? 'PAID 150' : 'PAID 100');
+          expect(settled.seals).toBe(3);
+          expect(settled.misses).toBe(0);
+          expect(settled.chain).toBe(1);
+          expect(settled.leg).toBe(leg + 1);
+          expect(settled.phase).toBe(leg === 11 ? 'results' : 'orbit');
+        } else {
+          expect(settled.receipt).toBe(kind);
+          expect(settled.seals).toBe(2);
+          expect(settled.misses).toBe(1);
+          expect(settled.chain).toBe(0);
+          expect(settled.leg).toBe(leg);
+          expect(settled.phase).toBe('orbit');
+        }
+      }
+    }
+    expect(releases).toBe(3600);
+    expect(totals).toEqual({ PAID: 160, WIDE: 8, EMPTY: 3432 });
+    expect(lapSuccess).toEqual([84, 48, 28]);
+
+    // West AB wound to age 82: the raw error is 82 - 90 = -8, one tick
+    // inside the long-leg limit of 8.
+    const wound = wait(step(initial(), true), 82);
+    expect(wound.phase).toBe('orbit');
+    expect(wound.age).toBe(82);
+    const launched = step(wound, true);
+    expect(launched.phase).toBe('flight');
+    expect(launched.k).toBe(-8);
+    expect(launched.f).toBe(0);
+
+    // The gate distances are the independent chord
+    // 2*sqrt(40^2 + (L*u)^2)*sin(pi*|k|/P): the world bow cancels, so the
+    // displacement from the dead-centre flight equals the distance to the
+    // gate centre. Leg 0: L = 320, parcel (360, 160), chute (520, 100).
+    const chord = (u) =>
+      2 * Math.sqrt(40 * 40 + (320 * u) ** 2) * Math.sin((Math.PI * 8) / 360);
+    const crest = point(0, -8, 30);
+    const centre30 = point(0, 0, 30);
+    expect(Math.hypot(crest.x - 360, crest.y - 160)).toBeCloseTo(23.009065, 6);
+    expect(Math.hypot(crest.x - centre30.x, crest.y - centre30.y)).toBeCloseTo(chord(0.5), 6);
+    const rim = point(0, -8, 60);
+    const centre60 = point(0, 0, 60);
+    expect(Math.hypot(rim.x - 520, rim.y - 100)).toBeCloseTo(44.991574, 6);
+    expect(Math.hypot(rim.x - centre60.x, rim.y - centre60.y)).toBeCloseTo(chord(1), 6);
+
+    // Wind to f=29 and press: the edge is discarded mid-flight and f still
+    // advances exactly once, so the sample at thirty reads the saddle.
+    let at29 = launched;
+    for (let i = 0; i < 29; i += 1) {
+      at29 = step(at29, false);
+    }
+    expect(at29.f).toBe(29);
+    expect(at29.loaded).toBe(false);
+    const at30 = step(at29, true);
+    expect(at30.f).toBe(30);
+    expect(at30.k).toBe(-8);
+    expect(at30.loaded).toBe(true);
+
+    // The rim check at sixty pays the flat fare: the error of eight is
+    // outside the precision band and the chain was zero.
+    let settled = at30;
+    for (let i = 0; i < 30; i += 1) {
+      settled = step(settled, false);
+    }
+    expect(settled.phase).toBe('orbit');
+    expect(settled.receipt).toBe('PAID 100');
+    expect(settled.score).toBe(100);
+    expect(settled.chain).toBe(1);
+    expect(settled.longest).toBe(1);
+    expect(settled.leg).toBe(1);
+    expect(settled.seals).toBe(3);
+    expect(settled.age).toBe(0);
+
+    // No buffered launch: the discarded press queued nothing, so the very
+    // next orbit tick is a plain wind-up step and the receipt stays up.
+    const nextTick = step(settled, false);
+    expect(nextTick.phase).toBe('orbit');
+    expect(nextTick.age).toBe(1);
+    expect(nextTick.receipt).toBe('PAID 100');
+
+    // The perfect shift: four transfers per lap wound to the tangent of
+    // the lap (waits 90, 75, 60), each release followed by sixty settling
+    // steps. Every launch freezes k at zero, so every transfer banks the
+    // fare plus the full precision tip.
+    const lapWaits = [90, 75, 60];
+    const program = [];
+    for (let lap = 0; lap < 3; lap += 1) {
+      for (let t = 0; t < 4; t += 1) {
+        for (let i = 0; i < lapWaits[lap]; i += 1) {
+          program.push({ press: false, mark: false });
+        }
+        program.push({ press: true, mark: false });
+        for (let i = 0; i < 60; i += 1) {
+          // The checkpoint lands on the settlement tick: the sixtieth
+          // settling step is the one that drives f to 60.
+          program.push({ press: false, mark: i === 59 });
+        }
+      }
+    }
+    const run = replay(program);
+    expect(run.ticks).toBe(1632);
+    expect(run.checkpoints).toHaveLength(12);
+
+    // Per transfer: wait + one release step + sixty settling steps.
+    expect(run.checkpoints.map((cp) => cp.ticks)).toEqual([
+      151, 302, 453, 604, 740, 876, 1012, 1148, 1269, 1390, 1511, 1632,
+    ]);
+    // Lap cumulative totals excluding the start press.
+    expect([run.checkpoints[3].ticks, run.checkpoints[7].ticks, run.checkpoints[11].ticks])
+      .toEqual([604, 1148, 1632]);
+    expect([run.checkpoints[3].state.score, run.checkpoints[7].state.score, run.checkpoints[11].state.score])
+      .toEqual([750, 1750, 2750]);
+
+    // Every transfer pays 100 + 25*min(previous chain, 4) + 50.
+    expect(run.checkpoints.map((cp) => cp.state.score)).toEqual([
+      150, 325, 525, 750, 1000, 1250, 1500, 1750, 2000, 2250, 2500, 2750,
+    ]);
+    for (const cp of run.checkpoints) {
+      expect(cp.state.receipt.startsWith('PAID ')).toBe(true);
+      expect(cp.state.misses).toBe(0);
+      expect(cp.state.seals).toBe(3);
+    }
+    expect(run.checkpoints.map((cp) => cp.state.chain)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(run.checkpoints.map((cp) => cp.state.longest)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(run.checkpoints.map((cp) => cp.state.phase)).toEqual([
+      'orbit', 'orbit', 'orbit', 'orbit',
+      'orbit', 'orbit', 'orbit', 'orbit',
+      'orbit', 'orbit', 'orbit', 'results',
+    ]);
+
+    // The twelfth delivery wins immediately on leg 12.
+    expect(run.state.phase).toBe('results');
+    expect(run.state.leg).toBe(12);
+    expect(run.state.score).toBe(2750);
+    expect(run.state.chain).toBe(12);
+    expect(run.state.longest).toBe(12);
+    expect(run.state.misses).toBe(0);
+    expect(run.state.seals).toBe(3);
+    expect(run.state.receipt).toBe('PAID 250');
   });
 });
