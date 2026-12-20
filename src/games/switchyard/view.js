@@ -936,7 +936,13 @@ export function createPanel(container, host = container) {
       resultValues.best.textContent = report.best === null ? '—' : String(report.best);
     }
 
-    if (reduced) {
+    if (results) {
+      // A finished run stops the dial: no sweep and no suffix, so the
+      // interval a stale frame last carried can never outlive the run.
+      dropSweep();
+      seconds.textContent = '0.0s';
+      suffix.textContent = '';
+    } else if (reduced) {
       dropSweep();
       seconds.textContent = `${(remainingMs / 1000).toFixed(1)}s`;
       suffix.textContent = ' remaining';

@@ -2140,3 +2140,184 @@ it('fits the whole compact start layout inside 320 by 568', () => {
   panel.dispose();
   expect(host.style.minHeight).toBe('321px');
 });
+
+// SW-037: a shift left alone times out at the last playable tick and the
+// centre clock has to stop with it. The reduced-motion readout must never
+// keep offering an interval the finished run no longer has: results paint
+// a terminal zero that survives a repaint after resize, Retry banks a
+// full interval again, and pausing freezes the fraction on screen.
+it('ends the centre clock at the timeout instead of offering another interval', () => {
+  reducedMotion = true;
+
+  // happy-dom ships no storage, so the gate installs its own stand-in and
+  // states the record key it starts from: empty. A timeout records nothing.
+  const records = new Map();
+  const realStorage = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => records.get(key) ?? null,
+      setItem: (key, value) => records.set(key, String(value)),
+      removeItem: (key) => records.delete(key),
+    },
+  });
+  window.localStorage.removeItem('arcade:switchyard:best:dusk');
+  expect(window.localStorage.getItem('arcade:switchyard:best:dusk')).toBe(null);
+
+  // Frames are queued by id and delivered one timestamp at a time.
+  const queue = new Map();
+  let nextFrameId = 0;
+  const realRequestFrame = globalThis.requestAnimationFrame;
+  const realCancelFrame = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => {
+    nextFrameId += 1;
+    queue.set(nextFrameId, callback);
+    return nextFrameId;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    queue.delete(id);
+  };
+
+  // Every observer instance is recorded so the gate can count them.
+  const observers = [];
+  const realResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+
+    observe(target) {
+      this.targets.push(target);
+    }
+
+    unobserve() {}
+
+    disconnect() {
+      this.disconnected = true;
+      this.targets = [];
+    }
+  };
+
+  function restore() {
+    globalThis.requestAnimationFrame = realRequestFrame;
+    globalThis.cancelAnimationFrame = realCancelFrame;
+    globalThis.ResizeObserver = realResizeObserver;
+    if (realStorage === undefined) {
+      delete window.localStorage;
+    } else {
+      Object.defineProperty(window, 'localStorage', realStorage);
+    }
+  }
+
+  /** Deliver the one outstanding frame; false when none is armed. */
+  function deliver(timestamp) {
+    const armed = [...queue.entries()];
+    if (armed.length !== 1) {
+      return false;
+    }
+    const [id, callback] = armed[0];
+    queue.delete(id);
+    callback(timestamp);
+    return true;
+  }
+
+  // The 320 by 568 phone viewport from the report: the panel mounts in
+  // its compact row layout under it.
+  const host = document.createElement('div');
+  host.tabIndex = 0;
+  setSize(host, 320, 568);
+  document.body.append(host);
+  const seen = [];
+  host.addEventListener('game-state', (event) => seen.push(event.detail.state));
+  const results = [];
+  host.addEventListener('game-result', (event) => results.push(event.detail));
+  const readout = () => host.querySelector('[data-clock="readout"]').textContent;
+  const sweep = () => host.querySelector('[data-clock="sweep"]');
+  const tickStat = () => host.querySelector('[data-stat="tick"]').textContent;
+
+  try {
+    const game = create({ container: host, params: { mode: 'dusk', sound: false }, element: host });
+    expect(host.querySelector('[data-tickets]').dataset.layout).toBe('row');
+    const startButton = host.querySelector('[data-action="start"]');
+    const pauseTap = host.querySelector('[data-action="pause"]');
+    expect(startButton.textContent).toBe('Start');
+
+    // Start, tap Dispatch once for ticket 1, then leave every point
+    // alone for the whole shift.
+    startButton.click();
+    expect(seen.at(-1)).toBe('running');
+    host.querySelector('[data-action="dispatch"]').click();
+
+    // One baseline frame, then 216 quarter-second frames: 54 seconds of
+    // untouched dusk bank its full 27 ticks.
+    expect(deliver(0)).toBe(true);
+    let clock = 0;
+    for (let n = 0; n < 216; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    expect(tickStat()).toBe('27/27');
+    expect(seen.at(-1)).toBe('results');
+    expect(queue.size).toBe(0);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toEqual({
+      name: 'switchyard',
+      mode: 'dusk',
+      stats: { outcome: 'timeout', tick: 27, score: 0, delivered: 0, late: 0, wrong: 0, unfinished: 8 },
+      best: null,
+    });
+    expect(host.querySelector('[data-result="outcome"]').textContent).toBe(
+      'Dawn arrived with tickets still running.',
+    );
+    expect(host.querySelector('[data-result="unfinished"]').textContent).toBe('8');
+    expect(records.size).toBe(0);
+
+    // The centre clock stopped with the run: a terminal zero, no suffix
+    // and no sweep, never the stale interval the report saw.
+    expect(readout()).toBe('0.0s');
+    expect(readout()).not.toContain('remaining');
+    expect(sweep()).toBe(null);
+
+    // A repaint after a resize keeps the terminal clock: the stale
+    // remaining never comes back.
+    game.resize();
+    game.resize();
+    expect(readout()).toBe('0.0s');
+    expect(sweep()).toBe(null);
+    expect(tickStat()).toBe('27/27');
+
+    // Retry banks the full interval again and the clock counts it.
+    expect(startButton.textContent).toBe('Retry');
+    startButton.click();
+    expect(seen.at(-1)).toBe('running');
+    expect(queue.size).toBe(1);
+    expect(tickStat()).toBe('0/27');
+    expect(readout()).toBe('2.0s remaining');
+
+    // Three quarter-second frames bank 750ms of the new tick: the
+    // readout holds the fraction, and pausing freezes it unchanged.
+    clock = 0;
+    expect(deliver(0)).toBe(true);
+    for (let n = 1; n <= 3; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    expect(tickStat()).toBe('0/27');
+    expect(readout()).toBe('1.3s remaining');
+    pauseTap.click();
+    expect(seen.at(-1)).toBe('paused');
+    expect(queue.size).toBe(0);
+    expect(readout()).toBe('1.3s remaining');
+    expect(sweep()).toBe(null);
+
+    game.dispose();
+    expect(observers.every((observer) => observer.disconnected)).toBe(true);
+  } finally {
+    host.remove();
+    restore();
+    reducedMotion = false;
+  }
+});
