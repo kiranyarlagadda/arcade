@@ -34,6 +34,9 @@ it.skipIf(!playwright)('keeps both moves visible and keyboard focus on the squar
       await host.evaluate(el => {
         el.style.cssText = 'position:fixed;inset:0;z-index:10;width:300px;height:200px';
       });
+      // The board starts below the phone viewport. Wait for IntersectionObserver
+      // to resume play after repositioning it, or the opening Enter is ignored.
+      await host.getByText('Your move', { exact: true }).waitFor();
       const entry = host.locator('[role=gridcell][tabindex="0"]');
       await entry.focus();
       for (const key of ['Enter', 'ArrowUp', game === 'chess' ? 'ArrowUp' : 'ArrowRight', 'Space']) {
