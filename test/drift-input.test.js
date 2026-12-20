@@ -235,16 +235,81 @@ describe('drift input', () => {
     click(pads.start);
     expect(actions).toEqual(['start', 'restart', 'pause', 'start']);
 
-    // Space on a focused slide pad likewise stays native and never slides.
+    // Space on a focused driving pad likewise stays native, and the pad
+    // holds its own control for as long as that key stays down on it.
     const spaceOnPad = key('keydown', pads.slide, 'Space');
     expect(spaceOnPad.defaultPrevented).toBe(false);
+    expect(input.sample().slide).toBe(true);
+
+    // The keyup on that pad is what lets the slide go, and the click the
+    // browser raises after it counts for nothing on top of the hold.
+    key('keyup', pads.slide, 'Space');
     expect(input.sample().slide).toBe(false);
+    click(pads.slide);
+    expect(input.sample().slide).toBe(false);
+
+    // A captured pointer is its own action and stays independent: the click
+    // a pointer tap raises afterwards carries a detail of one, so it never
+    // doubles the thumb's hold into a second tick.
+    pointer('pointerdown', pads.right, 7);
+    expect(input.sample().right).toBe(true);
+    pointer('pointerup', pads.right, 7);
+    expect(input.sample().right).toBe(false);
+    pads.right.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    expect(input.sample().right).toBe(false);
 
     // A handled hold is prevented; an unmapped key passes through untouched.
     const steer = key('keydown', root, 'ArrowRight');
     expect(steer.defaultPrevented).toBe(true);
     const other = key('keydown', root, 'KeyJ');
     expect(other.defaultPrevented).toBe(false);
+  });
+
+  it('holds a focused driving pad while its own Space or Enter stays down', () => {
+    const { root, pads } = rig();
+    const input = bind(root, () => {});
+
+    // The reported route: Tab to Steer right and hold Space. The key is the
+    // pad's own activation, so it is never prevented, and the coupe turns on
+    // every sample for as long as the key stays down rather than for one
+    // invisible tick of a 60 Hz game.
+    pads.right.focus();
+    const space = key('keydown', pads.right, 'Space');
+    expect(space.defaultPrevented).toBe(false);
+    expect(input.sample().right).toBe(true);
+    expect(input.sample().right).toBe(true);
+    expect(input.sample().right).toBe(true);
+
+    // The keyup on that pad is the only thing that lets the steering go, and
+    // the click the browser raises after it adds nothing of its own.
+    key('keyup', pads.right, 'Space');
+    expect(input.sample().right).toBe(false);
+    click(pads.right);
+    expect(input.sample().right).toBe(false);
+
+    // Enter holds the same pad the same way, unprevented.
+    const enter = key('keydown', pads.right, 'Enter');
+    expect(enter.defaultPrevented).toBe(false);
+    expect(input.sample().right).toBe(true);
+    key('keyup', pads.right, 'Enter');
+    expect(input.sample().right).toBe(false);
+
+    // An OS repeat never re-arms a control the keyup already released.
+    key('keydown', pads.right, 'Space', { repeat: true });
+    expect(input.sample().right).toBe(false);
+
+    // A thumb on the same pad is untouched by any of the above.
+    pointer('pointerdown', pads.right, 7);
+    expect(input.sample().right).toBe(true);
+    pointer('pointerup', pads.right, 7);
+    expect(input.sample().right).toBe(false);
+
+    // Every pad holds for its own key, and a hold does not outlive a blur.
+    key('keydown', pads.left, 'Space');
+    key('keydown', pads.slide, 'Enter');
+    expect(input.sample()).toEqual({ left: true, right: false, slide: true, recover: false });
+    window.dispatchEvent(new Event('blur'));
+    expect(input.sample()).toEqual(IDLE);
   });
 
   it('clears every hold on blur and on the host clear, and disposes safely', () => {
