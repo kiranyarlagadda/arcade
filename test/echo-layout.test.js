@@ -112,3 +112,67 @@ it.skipIf(!playwright)('paints the orchard inside the host and scores A-S-A afte
     await server.close();
   }
 }, 30000);
+
+it.skipIf(!playwright)('SW-039 echo motion tracks the live preference without remount', async () => {
+  const server = await createServer({ server: { host: '127.0.0.1', port: 0, open: false } });
+  let browser;
+  try {
+    await server.listen();
+    browser = await require(playwright).chromium.launch({ channel: 'chrome' });
+    const page = await browser.newPage({ viewport: { width: 320, height: 568 }, reducedMotion: 'reduce' });
+    await page.goto(server.resolvedUrls.local[0]);
+    await page.locator('#tabs button', { hasText: 'echo' }).click();
+    const play = page.locator('.echo-root [data-action="play"]');
+    await play.focus();
+    await page.evaluate(() => {
+      let now = 10000;
+      const frames = new Map();
+      let id = 0;
+      performance.now = () => now;
+      window.requestAnimationFrame = fn => { frames.set(++id, fn); return id; };
+      window.cancelAnimationFrame = key => frames.delete(key);
+      window.advance = ms => {
+        while (ms > 0) {
+          now += Math.min(ms, 200);
+          ms -= 200;
+          const callbacks = [...frames.values()];
+          frames.clear();
+          callbacks.forEach(fn => fn(now));
+        }
+      };
+    });
+    const advance = ms => page.evaluate(delta => window.advance(delta), ms);
+    await page.keyboard.press('Enter');
+
+    // The first call is A, rest, S, rest, A, rest on 600 ms pulses.
+    let untilNote = 1200;
+    for (const [key, motion] of [['A', 'reduce'], ['S', 'no-preference'], ['A', 'reduce']]) {
+      const reduced = motion === 'reduce';
+      await page.emulateMedia({ reducedMotion: motion });
+      await advance(untilNote);
+      const bird = page.locator(`[data-bird="${key}"]`);
+      const song = bird.locator('.echo-song');
+      expect(await bird.evaluate(el => ({
+        wing: getComputedStyle(el.querySelector('.echo-wing')).animationName,
+        label: getComputedStyle(el.querySelector('.echo-song')).animationName,
+        outline: getComputedStyle(el.closest('.echo-pad')).boxShadow,
+      }))).toEqual({
+        wing: reduced ? 'none' : 'echo-flap',
+        label: reduced ? 'none' : 'echo-pop',
+        outline: expect.stringContaining('2px'),
+      });
+      await advance(159);
+      expect(await song.isVisible()).toBe(true);
+      await advance(1);
+      expect(await song.isVisible()).toBe(false);
+      await advance(440);
+      const leaf = page.locator('.echo-cell[data-rest=true] .echo-cell-mark');
+      expect(await leaf.evaluate(el => getComputedStyle(el, '::before').animationName))
+        .toBe(reduced ? 'none' : 'echo-leaf');
+      untilNote = 600;
+    }
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+}, 30000);

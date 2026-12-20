@@ -197,10 +197,17 @@ const CSS = `
 export function createView(container, onAction) {
   const root = document.createElement('div');
   root.className = 'echo-root';
-  const reduced =
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches === true;
-  if (reduced) root.setAttribute('data-reduced-motion', 'true');
+  // The preference can flip while this mount stands, so the attribute
+  // rides the live query instead of a single mount-time reading.
+  const motionQuery = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)')
+    : null;
+  const syncReducedMotion = () => {
+    if (motionQuery?.matches === true) root.setAttribute('data-reduced-motion', 'true');
+    else root.removeAttribute('data-reduced-motion');
+  };
+  syncReducedMotion();
+  motionQuery?.addEventListener('change', syncReducedMotion);
   container.append(root);
 
   root.innerHTML = [
@@ -293,6 +300,9 @@ export function createView(container, onAction) {
   // so idle intervals between notes don't churn all sixteen cells.
   let previous;
   function render(model) {
+    // A flip between paints must not leave the attribute stale at the
+    // next sung note even when no change event ever arrives.
+    syncReducedMotion();
     const { phase, round = 0, elapsed = 0, stats, practice = [], paused } = model;
     const { P, perfect, good } = TEMPOS[model.mode];
     const row = ROWS[round];
@@ -386,6 +396,7 @@ export function createView(container, onAction) {
     render,
     dispose() {
       root.removeEventListener('click', onClick);
+      motionQuery?.removeEventListener('change', syncReducedMotion);
       root.remove();
     },
   };
