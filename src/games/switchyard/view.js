@@ -320,6 +320,11 @@ const SCOPED_CSS = `
   outline: 3px solid var(--sw-path);
   outline-offset: 2px;
 }
+/* A control the current phase cannot act on is dimmed and out of order. */
+.sw-root button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .sw-route {
   fill: none;
   stroke: var(--sw-rail);

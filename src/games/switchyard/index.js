@@ -235,6 +235,10 @@ export function create({ container, params = {}, element } = {}) {
   bar.append(panel.root.querySelector('[data-punched]'));
   root.append(live);
   const pauseTap = panel.root.querySelector('[data-action="pause"]');
+  // The routing taps live in the panel: Dispatch plus the three points.
+  const yardTaps = ['dispatch', 'A', 'B', 'C']
+    .map((action) => panel.root.querySelector(`[data-action="${action}"]`))
+    .filter((button) => button !== null);
 
   function emit(type, detail) {
     host.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
@@ -300,9 +304,24 @@ export function create({ container, params = {}, element } = {}) {
   }
 
   function syncControls() {
-    startButton.hidden = phase === 'running' || phase === 'paused';
+    const running = phase === 'running';
+    const paused = phase === 'paused';
+    startButton.hidden = running || paused;
     startButton.textContent = phase === 'results' ? 'Retry' : 'Start';
+    // Only a running shift can act on a routing command, so Dispatch and
+    // the three points sit out every other phase instead of taking a tap
+    // the phase guard would drop. Pause alone keeps Resume reachable.
+    const focused = host.ownerDocument.activeElement;
+    for (const button of yardTaps) {
+      button.disabled = !running;
+    }
+    // A focused tap that just switched off would drop focus to the page and
+    // take the keys with it, so focus goes back to the host instead.
+    if (focused !== null && yardTaps.includes(focused) && focused.disabled) {
+      host.focus();
+    }
     if (pauseTap !== null) {
+      pauseTap.disabled = !(running || paused);
       pauseTap.textContent = manualPaused ? 'Resume' : 'Pause';
     }
   }

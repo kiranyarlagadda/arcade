@@ -2321,3 +2321,190 @@ it('ends the centre clock at the timeout instead of offering another interval', 
     reducedMotion = false;
   }
 });
+
+// SW-038: a routing command only means something while the shift runs, so
+// Dispatch and the three points sit disabled outside running, and the
+// pause tap sits outside running and paused. The gate walks one mount
+// through idle, running, pause, resume and results at the 320 by 568
+// compact layout the evidence was taken at, tapping Flip A and Dispatch
+// before Start, after Start, and again during the pause.
+it('keeps routing taps out of the phases that cannot act on them', () => {
+  reducedMotion = true;
+
+  // happy-dom ships no storage, so the gate installs its own stand-in.
+  const records = new Map();
+  const realStorage = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => records.get(key) ?? null,
+      setItem: (key, value) => records.set(key, String(value)),
+      removeItem: (key) => records.delete(key),
+    },
+  });
+
+  // Every observer instance is recorded so the gate can prove disposal.
+  const observers = [];
+  const realResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor() {
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+
+    observe(target) {
+      this.targets.push(target);
+    }
+
+    unobserve() {}
+
+    disconnect() {
+      this.disconnected = true;
+      this.targets = [];
+    }
+  };
+
+  // Frames are queued by id and delivered one timestamp at a time.
+  const queue = new Map();
+  let nextFrameId = 0;
+  const realRequestFrame = globalThis.requestAnimationFrame;
+  const realCancelFrame = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => {
+    nextFrameId += 1;
+    queue.set(nextFrameId, callback);
+    return nextFrameId;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    queue.delete(id);
+  };
+
+  function restore() {
+    globalThis.ResizeObserver = realResizeObserver;
+    globalThis.requestAnimationFrame = realRequestFrame;
+    globalThis.cancelAnimationFrame = realCancelFrame;
+    if (realStorage === undefined) {
+      delete window.localStorage;
+    } else {
+      Object.defineProperty(window, 'localStorage', realStorage);
+    }
+  }
+
+  /** Deliver the one outstanding frame; false when none is armed. */
+  function deliver(timestamp) {
+    const armed = [...queue.entries()];
+    if (armed.length !== 1) {
+      return false;
+    }
+    const [id, callback] = armed[0];
+    queue.delete(id);
+    callback(timestamp);
+    return true;
+  }
+
+  // The 320 by 568 phone viewport the evidence names.
+  const host = document.createElement('div');
+  host.tabIndex = 0;
+  setSize(host, 320, 568);
+  document.body.append(host);
+
+  try {
+    const game = create({ container: host, params: { mode: 'dusk', sound: false }, element: host });
+    const tap = (action) => host.querySelector(`[data-action="${action}"]`).click();
+    const isDisabled = (action) => host.querySelector(`[data-action="${action}"]`).disabled;
+    const point = (name) => host.querySelector(`[data-point="${name}"]`).textContent;
+    const armed = () => host.querySelector('[data-action="dispatch"]').getAttribute('aria-pressed');
+    const tickStat = () => host.querySelector('[data-stat="tick"]').textContent;
+    // Tab order is DOM order: the controls a keyboard or a switch
+    // control actually lands on, with the hidden and disabled ones out.
+    const tabOrder = () =>
+      [...host.querySelectorAll('button')]
+        .filter((button) => !button.disabled && !button.hidden)
+        .map((button) => button.dataset.action);
+
+    // ---- Idle: Start and Sound are the only reachable controls, so the
+    // two routing taps the evidence names are disabled and inert.
+    expect(tabOrder()).toEqual(['start', 'sound']);
+    for (const action of ['dispatch', 'pause', 'A', 'B', 'C']) {
+      expect(isDisabled(action)).toBe(true);
+    }
+    expect(isDisabled('start')).toBe(false);
+    expect(isDisabled('sound')).toBe(false);
+    tap('A');
+    tap('dispatch');
+    expect(point('A')).toBe('LOOP');
+    expect(armed()).toBe('false');
+    expect(tickStat()).toBe('0/27');
+
+    // ---- Running: Dispatch and the three points join the tab order and
+    // the same two taps register.
+    tap('start');
+    expect(tabOrder()).toEqual(['sound', 'dispatch', 'pause', 'A', 'B', 'C']);
+    tap('A');
+    expect(point('A')).toBe('OUT');
+    tap('dispatch');
+    expect(armed()).toBe('true');
+
+    // ---- Paused: the pause tap turns into Resume and stays reachable,
+    // the yard taps go out, and neither the reversal nor the
+    // cancellation registers.
+    // A keyboard user parked on Dispatch pauses with P: the tap switches
+    // off under them, and focus lands back on the host, not the page.
+    const dispatchTap = host.querySelector('[data-action="dispatch"]');
+    dispatchTap.focus();
+    expect(document.activeElement).toBe(dispatchTap);
+    dispatchTap.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true }));
+    expect(document.activeElement).toBe(host);
+    expect(host.querySelector('[data-action="pause"]').textContent).toBe('Resume');
+    expect(tabOrder()).toEqual(['sound', 'pause']);
+    for (const action of ['dispatch', 'A', 'B', 'C']) {
+      expect(isDisabled(action)).toBe(true);
+    }
+    tap('A');
+    tap('dispatch');
+    expect(point('A')).toBe('OUT');
+    expect(armed()).toBe('true');
+    expect(tickStat()).toBe('0/27');
+
+    // ---- Resume: the yard taps come back around the state the pause
+    // left behind, and no refused tap was queued anywhere.
+    tap('pause');
+    expect(tabOrder()).toEqual(['sound', 'dispatch', 'pause', 'A', 'B', 'C']);
+    expect(queue.size).toBe(1);
+    expect(point('A')).toBe('OUT');
+    expect(armed()).toBe('true');
+
+    // ---- Results: the untouched shift runs out to its timeout, then
+    // only Retry and Sound stay reachable.
+    expect(deliver(0)).toBe(true);
+    let clock = 0;
+    for (let n = 0; n < 216; n += 1) {
+      clock += 250;
+      expect(deliver(clock)).toBe(true);
+    }
+    expect(tickStat()).toBe('27/27');
+    expect(tabOrder()).toEqual(['start', 'sound']);
+    for (const action of ['dispatch', 'pause', 'A', 'B', 'C']) {
+      expect(isDisabled(action)).toBe(true);
+    }
+    expect(host.querySelector('[data-action="start"]').textContent).toBe('Retry');
+    expect(isDisabled('sound')).toBe(false);
+    tap('A');
+    tap('dispatch');
+    expect(tickStat()).toBe('27/27');
+
+    // ---- Retry arms a fresh shift with the yard taps reachable again.
+    tap('start');
+    expect(tabOrder()).toEqual(['sound', 'dispatch', 'pause', 'A', 'B', 'C']);
+    expect(queue.size).toBe(1);
+    expect(tickStat()).toBe('0/27');
+
+    game.dispose();
+    expect(observers.every((observer) => observer.disconnected)).toBe(true);
+    expect(queue.size).toBe(0);
+  } finally {
+    host.remove();
+    restore();
+    reducedMotion = false;
+  }
+});
