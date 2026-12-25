@@ -230,6 +230,7 @@ export function create({ container, params, element }) {
     if (typeof Worker !== 'undefined') {
       worker = new Worker(new URL('../../engine/worker.js', import.meta.url), { type: 'module' });
       worker.onmessage = onWorkerMessage;
+      worker.postMessage({ type: 'load', game: 'chess' }); // so the first reply does not wait on a download
     }
   } catch {
     worker = null; // the engine is unavailable here; the human can still play both sides of the click
