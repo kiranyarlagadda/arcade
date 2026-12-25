@@ -66,6 +66,8 @@ export const meta = {
 const LOOK_RATE = 0.0022; // radians per pixel of mouse travel at sensitivity 1
 const MAX_DT = 1 / 30;
 const BANNER_SECONDS = 2.2;
+const ORBIT_SECONDS = 20; // how long the title screen turns before it rests
+const ORBIT_EASE_SECONDS = 2; // time to reach full speed, and to stop again
 const MAX_PROJECTILES = 200;
 
 // ------------------------------------------------------------------ online
@@ -176,6 +178,8 @@ export function create({ container, params, element }) {
   let raf = null;
   let lastFrameTime = null;
   let idleTime = 0;
+  let orbitLeft = ORBIT_SECONDS;
+  let orbitSpeed = 1;
 
   let player = makePlayer(PLAYER_START);
   let enemies = [];
@@ -1410,13 +1414,35 @@ export function create({ container, params, element }) {
 
   // ------------------------------------------------------------------ loop
   function frame(now) {
-    const dt = Math.min(MAX_DT, lastFrameTime === null ? 0 : (now - lastFrameTime) / 1000);
+    const elapsed = lastFrameTime === null ? 0 : (now - lastFrameTime) / 1000;
+    const dt = Math.min(MAX_DT, elapsed);
     lastFrameTime = now;
     if (state === 'running') update(dt, now);
-    else if (state === 'idle') idleTime += dt;
+    else if (state === 'idle') turnOrbit(dt, elapsed);
     drawOnce(now);
-    if (state === 'running' || (state === 'idle' && !reducedMotion)) raf = requestAnimationFrame(frame);
+    if (state === 'running' || orbiting()) raf = requestAnimationFrame(frame);
     else raf = null;
+  }
+
+  // The title orbit redraws the whole sheet every frame, so on a page nobody
+  // is touching it eases to a stop. A pointer, focus, or coming back into
+  // view sets it turning again.
+  function orbiting() {
+    return state === 'idle' && !reducedMotion && (orbitLeft > 0 || orbitSpeed > 0);
+  }
+
+  // The rest is timed in real seconds: a machine too slow to keep up is the
+  // one that needs it most, and dt is capped there.
+  function turnOrbit(dt, elapsed) {
+    orbitLeft = Math.max(0, orbitLeft - elapsed);
+    orbitSpeed = clamp(orbitSpeed + (orbitLeft > 0 ? elapsed : -elapsed) / ORBIT_EASE_SECONDS, 0, 1);
+    idleTime += dt * orbitSpeed;
+  }
+
+  function wakeOrbit() {
+    if (state !== 'idle' || reducedMotion || hostPaused) return;
+    orbitLeft = ORBIT_SECONDS;
+    startRaf();
   }
 
   function startRaf() {
@@ -1724,6 +1750,8 @@ export function create({ container, params, element }) {
   canvas.addEventListener('contextmenu', onContextMenu);
   element.addEventListener('keydown', onKeyDown);
   element.addEventListener('keyup', onKeyUp);
+  element.addEventListener('pointerenter', wakeOrbit);
+  element.addEventListener('focus', wakeOrbit);
   window.addEventListener('blur', onBlur);
   document.addEventListener('pointerlockchange', onPointerLockChange);
   document.addEventListener('pointermove', onDocumentPointerMove);
@@ -1731,7 +1759,7 @@ export function create({ container, params, element }) {
 
   layout();
   emitState();
-  if (!reducedMotion) startRaf(); // the idle orbit
+  wakeOrbit();
 
   // -------------------------------------------------------------- contract
   function pause() {
@@ -1742,7 +1770,7 @@ export function create({ container, params, element }) {
 
   function resume() {
     hostPaused = false;
-    if (state === 'idle' && !reducedMotion) startRaf();
+    wakeOrbit();
     leavePaused();
   }
 
@@ -1773,6 +1801,8 @@ export function create({ container, params, element }) {
     canvas.removeEventListener('contextmenu', onContextMenu);
     element.removeEventListener('keydown', onKeyDown);
     element.removeEventListener('keyup', onKeyUp);
+    element.removeEventListener('pointerenter', wakeOrbit);
+    element.removeEventListener('focus', wakeOrbit);
     window.removeEventListener('blur', onBlur);
     document.removeEventListener('pointerlockchange', onPointerLockChange);
     document.removeEventListener('pointermove', onDocumentPointerMove);
