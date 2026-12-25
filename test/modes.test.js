@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { classic } from '../src/games/aim/modes/classic.js';
 import { freeshot } from '../src/games/aim/modes/freeshot.js';

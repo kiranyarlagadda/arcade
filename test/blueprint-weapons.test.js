@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { spreadShot } from '../src/games/blueprint/weapons.js';
 

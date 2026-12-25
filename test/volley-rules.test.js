@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { newMatch, step } from '../src/games/volley/rules.js';
 

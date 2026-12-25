@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { it, expect } from 'vitest';
 
 import { schedule, initial, command, step } from '../src/games/switchyard/rules.js';

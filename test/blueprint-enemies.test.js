@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import {
   makeEnemy, updateEnemy, damageEnemy, figureShape, SPAWN_SECONDS, TYPES,

@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Perft walks the full legal move tree to a fixed depth and counts leaf
 // nodes. The counts below are the standard published node counts for
 // English draughts from the start position, treating a whole multi-jump as

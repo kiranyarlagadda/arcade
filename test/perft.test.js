@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Perft (performance test, though "correctness test" is the honest name) walks
 // the full legal move tree to a fixed depth and counts leaf nodes. The counts
 // below are the standard published values for these six positions, so if any

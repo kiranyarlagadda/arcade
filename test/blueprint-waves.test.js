@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { composeWave, spawnInterval } from '../src/games/blueprint/waves.js';
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { evaluate, MATERIAL } from '../src/games/chess/evaluate.js';
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { LEVELS, pickMove } from '../src/engine/levels.js';
 import { MATE } from '../src/engine/search.js';
