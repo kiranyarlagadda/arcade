@@ -13,7 +13,7 @@
 //     when the move actually took something, no equivalent of chess's en
 //     passant edge case to think about.
 
-import { START_FEN, createPosition, generateMoves, makeMove, unmakeMove, status, moveToStr, hash as positionHash } from './rules.js';
+import { START_FEN, createPosition, generateMoves, generateCaptures, makeMove, unmakeMove, status, moveToStr, hash as positionHash } from './rules.js';
 import { evaluate as evaluateBoard } from './evaluate.js';
 
 /**
@@ -25,10 +25,23 @@ export function createState(fen = START_FEN) {
   return createPosition(fen);
 }
 
+/**
+ * How many nodes each level may search. This, not the clock, is what sets
+ * the difficulty: a faster search answers sooner instead of playing harder,
+ * and a slow phone meets the same opponent a desktop does. The time budget
+ * in src/engine/levels.js stays on as a cap. Multiples of 2048, because that
+ * is how often the search looks up.
+ */
+export const NODE_LIMITS = Object.freeze({ 1: 28672, 2: 106496, 3: 407552 });
+
 /** The Game interface from src/engine/search.js, implemented for draughts. */
 export const game = {
   moves(state) {
     return generateMoves(state);
+  },
+
+  captures(state) {
+    return generateCaptures(state);
   },
 
   make(state, move) {

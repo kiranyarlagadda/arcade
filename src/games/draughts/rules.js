@@ -50,10 +50,11 @@ function opposite(color) {
 // ---------------------------------------------------------------------------
 
 export function squareName(index) {
-  const file = index & 7;
-  const rank = index >> 4;
-  return String.fromCharCode(97 + file) + (rank + 1);
+  return SQUARE_NAMES[index];
 }
+
+// Every name up front: the search asks for these constantly.
+const SQUARE_NAMES = Array.from({ length: 128 }, (_, index) => String.fromCharCode(97 + (index & 7)) + ((index >> 4) + 1));
 
 export function parseSquare(name) {
   const file = name.charCodeAt(0) - 97;
@@ -121,6 +122,20 @@ function buildZobrist() {
 }
 
 const ZOBRIST = buildZobrist();
+
+// The same keys split into halves and laid out flat (code * 128 + square),
+// so makeMove can XOR plain int32s and glue the result together once per
+// move. Chess does the same.
+const PIECE_HI = new Int32Array(16 * 128);
+const PIECE_LO = new Int32Array(16 * 128);
+for (let code = 1; code < 16; code++) {
+  for (let sq = 0; sq < 128; sq++) {
+    PIECE_HI[code * 128 + sq] = Math.floor(ZOBRIST.piece[code][sq] / HALF);
+    PIECE_LO[code * 128 + sq] = ZOBRIST.piece[code][sq] % HALF;
+  }
+}
+const SIDE_HI = Math.floor(ZOBRIST.side / HALF);
+const SIDE_LO = ZOBRIST.side % HALF;
 
 function computeHash(pos) {
   let h = 0;
@@ -220,6 +235,28 @@ function isPromotionSquare(sq, color) {
   return color === 'w' ? rank === 7 : rank === 0;
 }
 
+/** Does the piece on `from` have a first jump? Cheap enough to ask before findCaptures sets anything up. */
+function canCapture(board, from, piece, color) {
+  const dirs = typeOf(piece) === PIECE.KING ? KING_DIRS : MAN_DIRS[color];
+  for (let i = 0; i < dirs.length; i++) {
+    const to = from + dirs[i] * 2;
+    if ((to & 0x88) !== 0 || board[to] !== 0) continue;
+    const mid = board[from + dirs[i]];
+    if (mid !== 0 && (mid & BLACK) !== (piece & BLACK)) return true;
+  }
+  return false;
+}
+
+/** Does the piece on `from` have an empty square to step to? */
+function canSlide(board, from, piece, color) {
+  const dirs = typeOf(piece) === PIECE.KING ? KING_DIRS : MAN_DIRS[color];
+  for (let i = 0; i < dirs.length; i++) {
+    const to = from + dirs[i];
+    if ((to & 0x88) === 0 && board[to] === 0) return true;
+  }
+  return false;
+}
+
 /**
  * Depth-first search for every complete capture sequence available to the
  * piece on `from`. Pushes one Move per maximal branch into `out` (a branch
@@ -302,28 +339,53 @@ function findSlides(pos, from, piece, color, out) {
   }
 }
 
+/** Every capture sequence for the side to move, empty when there is none. */
+export function generateCaptures(pos) {
+  const color = pos.turn;
+  const side = color === 'b' ? BLACK : 0;
+  const board = pos.board;
+  const captures = [];
+  for (let rank = 0; rank < 128; rank += 16) {
+    for (let sq = rank; sq < rank + 8; sq++) {
+      const code = board[sq];
+      if (code === 0 || (code & BLACK) !== side) continue;
+      if (canCapture(board, sq, code, color)) findCaptures(pos, sq, code, color, captures);
+    }
+  }
+  return captures;
+}
+
 /** Every legal move for the side to move: capture sequences if any exist, otherwise slides. */
 export function generateMoves(pos) {
-  const color = pos.turn;
-  const board = pos.board;
-
-  const captures = [];
-  for (let sq = 0; sq < 128; sq++) {
-    if (sq & 0x88) continue;
-    const code = board[sq];
-    if (code === 0 || colorOf(code) !== color) continue;
-    findCaptures(pos, sq, code, color, captures);
-  }
+  const captures = generateCaptures(pos);
   if (captures.length > 0) return captures;
 
+  const color = pos.turn;
+  const side = color === 'b' ? BLACK : 0;
+  const board = pos.board;
   const slides = [];
-  for (let sq = 0; sq < 128; sq++) {
-    if (sq & 0x88) continue;
-    const code = board[sq];
-    if (code === 0 || colorOf(code) !== color) continue;
-    findSlides(pos, sq, code, color, slides);
+  for (let rank = 0; rank < 128; rank += 16) {
+    for (let sq = rank; sq < rank + 8; sq++) {
+      const code = board[sq];
+      if (code !== 0 && (code & BLACK) === side) findSlides(pos, sq, code, color, slides);
+    }
   }
   return slides;
+}
+
+/** Is there at least one legal move? Stops at the first one it finds. */
+export function hasLegalMove(pos) {
+  const color = pos.turn;
+  const side = color === 'b' ? BLACK : 0;
+  const board = pos.board;
+  for (let rank = 0; rank < 128; rank += 16) {
+    for (let sq = rank; sq < rank + 8; sq++) {
+      const code = board[sq];
+      if (code === 0 || (code & BLACK) !== side) continue;
+      if (canSlide(board, sq, code, color) || canCapture(board, sq, code, color)) return true;
+    }
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -349,22 +411,26 @@ export function makeMove(pos, move) {
     prevHistory: irreversible ? pos.history : null,
   };
 
+  const placed = move.promotion ? PIECE.KING + (color === 'b' ? BLACK : 0) : move.piece;
+  const fromKey = move.piece * 128 + move.from;
+  const toKey = placed * 128 + move.to;
+  let hi = Math.floor(pos.hash / HALF) ^ PIECE_HI[fromKey] ^ PIECE_HI[toKey] ^ SIDE_HI;
+  let lo = pos.hash % HALF ^ PIECE_LO[fromKey] ^ PIECE_LO[toKey] ^ SIDE_LO;
+
   board[move.from] = 0;
-  pos.hash = xor52(pos.hash, ZOBRIST.piece[move.piece][move.from]);
 
   for (let i = 0; i < move.captures.length; i++) {
     const sq = move.captures[i];
-    const code = capturedCodes[i];
+    const key = capturedCodes[i] * 128 + sq;
     board[sq] = 0;
-    pos.hash = xor52(pos.hash, ZOBRIST.piece[code][sq]);
+    hi ^= PIECE_HI[key];
+    lo ^= PIECE_LO[key];
   }
 
-  const placed = move.promotion ? PIECE.KING + (color === 'b' ? BLACK : 0) : move.piece;
   board[move.to] = placed;
-  pos.hash = xor52(pos.hash, ZOBRIST.piece[placed][move.to]);
 
   pos.turn = opposite(color);
-  pos.hash = xor52(pos.hash, ZOBRIST.side);
+  pos.hash = hi * HALF + lo;
 
   if (irreversible) {
     // A capture or a man's advance can never be walked back, so no position
@@ -409,8 +475,10 @@ export function unmakeMove(pos, undo) {
 // ---------------------------------------------------------------------------
 
 export function moveToStr(move) {
-  const squares = [move.from, ...move.path].map(squareName);
-  return squares.join(move.captures.length > 0 ? 'x' : '-');
+  const separator = move.captures.length > 0 ? 'x' : '-';
+  let text = SQUARE_NAMES[move.from];
+  for (let i = 0; i < move.path.length; i++) text += separator + SQUARE_NAMES[move.path[i]];
+  return text;
 }
 
 export function moveFromStr(pos, str) {
@@ -429,16 +497,19 @@ export function moveFromStr(pos, str) {
 // Game status
 // ---------------------------------------------------------------------------
 
-function countOccurrences(history, value) {
+// History restarts at every capture or man's advance, so a third occurrence
+// needs at least eight entries after the first.
+function isThreefold(pos) {
+  const { history, hash: current } = pos;
+  if (history.length < 9) return false;
   let count = 0;
-  for (const h of history) if (h === value) count += 1;
-  return count;
+  for (let i = 0; i < history.length; i++) if (history[i] === current) count += 1;
+  return count >= 3;
 }
 
 /** { over, result: 'white' | 'black' | 'draw' | null, reason } for the current position. */
 export function status(pos) {
-  const moves = generateMoves(pos);
-  if (moves.length === 0) {
+  if (!hasLegalMove(pos)) {
     // Unlike chess's stalemate, having no move here is a loss, not a draw:
     // the side to move simply cannot continue, so the other side wins.
     return { over: true, result: pos.turn === 'w' ? 'black' : 'white', reason: 'nomoves' };
@@ -446,7 +517,7 @@ export function status(pos) {
   if (pos.halfmove >= 80) {
     return { over: true, result: 'draw', reason: 'progress' };
   }
-  if (countOccurrences(pos.history, pos.hash) >= 3) {
+  if (isThreefold(pos)) {
     return { over: true, result: 'draw', reason: 'repetition' };
   }
   return { over: false, result: null, reason: null };

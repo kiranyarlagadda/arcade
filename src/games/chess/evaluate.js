@@ -95,34 +95,32 @@ export const KING_TABLE = [
 /** Piece type (1..6) to its table, so evaluate() can index straight off `code & 7`. */
 const TABLES = { 1: PAWN_TABLE, 2: KNIGHT_TABLE, 3: BISHOP_TABLE, 4: ROOK_TABLE, 5: QUEEN_TABLE, 6: KING_TABLE };
 
+// Material plus table, signed for White, in one flat lookup: code * 128 +
+// square. White reads a table top-to-bottom as printed (rank 8 first); Black
+// reads it with the rank flipped, which mirrors it across the board's middle
+// the way a symmetric position needs.
+const VALUES = new Int16Array(16 * 128);
+for (let type = 1; type <= 6; type++) {
+  for (let sq = 0; sq < 128; sq++) {
+    if (sq & 0x88) continue;
+    const file = sq & 7;
+    const rank = sq >> 4;
+    VALUES[type * 128 + sq] = MATERIAL[type] + TABLES[type][(7 - rank) * 8 + file];
+    VALUES[(type + BLACK) * 128 + sq] = -(MATERIAL[type] + TABLES[type][rank * 8 + file]);
+  }
+}
+
 /**
  * Evaluate a position in centipawns from White's point of view. Positive
- * means White is better. Walks the 0x88 board once, skipping off-board
- * squares with the standard `index & 0x88` check.
+ * means White is better. Walks the 0x88 board one real rank at a time.
  * @param {{ board: Int8Array | number[] }} pos
  * @returns {number}
  */
 export function evaluate(pos) {
   const board = pos.board;
   let score = 0;
-
-  for (let sq = 0; sq < 128; sq++) {
-    if (sq & 0x88) continue;
-    const code = board[sq];
-    if (!code) continue;
-
-    const isBlack = (code & BLACK) !== 0;
-    const type = code & 7;
-    const file = sq & 7;
-    const rank = sq >> 4;
-    // White reads the table top-to-bottom as printed (rank 8 first); Black
-    // reads it with the rank flipped, which mirrors it across the board's
-    // middle the way a symmetric position needs.
-    const pstIndex = isBlack ? rank * 8 + file : (7 - rank) * 8 + file;
-    const value = MATERIAL[type] + (TABLES[type]?.[pstIndex] ?? 0);
-
-    score += isBlack ? -value : value;
+  for (let rank = 0; rank < 128; rank += 16) {
+    for (let sq = rank; sq < rank + 8; sq++) score += VALUES[board[sq] * 128 + sq];
   }
-
   return score;
 }
