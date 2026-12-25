@@ -42,41 +42,37 @@ function centreValue(file, rank) {
   return 0;
 }
 
+// What a piece is worth on each square, signed for White, in one flat
+// lookup: code * 128 + square.
+const VALUES = new Int16Array(16 * 128);
+for (const type of [MAN, KING]) {
+  for (let sq = 0; sq < 128; sq++) {
+    if (sq & 0x88) continue;
+    const file = sq & 7;
+    const rank = sq >> 4;
+    for (const isBlack of [false, true]) {
+      let value = MATERIAL[type] + centreValue(file, rank);
+      if (type === MAN) {
+        // White advances by climbing ranks; black advances by descending them.
+        value += (isBlack ? 7 - rank : rank) * ADVANCE_BONUS;
+        if (rank === (isBlack ? 7 : 0)) value += BACK_RANK_BONUS;
+      }
+      VALUES[(type + (isBlack ? BLACK : 0)) * 128 + sq] = isBlack ? -value : value;
+    }
+  }
+}
+
 /**
  * Evaluate a position in centi-men from White's point of view. Positive
- * means White is better. Walks the 0x88 board once, skipping off-board
- * squares with the standard `index & 0x88` check.
+ * means White is better. Walks the 0x88 board one real rank at a time.
  * @param {{ board: Int8Array | number[], turn: 'w' | 'b' }} pos
  * @returns {number}
  */
 export function evaluate(pos) {
   const board = pos.board;
   let score = 0;
-
-  for (let sq = 0; sq < 128; sq++) {
-    if (sq & 0x88) continue;
-    const code = board[sq];
-    if (!code) continue;
-
-    const isBlack = (code & BLACK) !== 0;
-    const type = code & 7;
-    const file = sq & 7;
-    const rank = sq >> 4;
-
-    let value = MATERIAL[type];
-
-    if (type === MAN) {
-      // White advances by climbing ranks; black advances by descending them.
-      const advanced = isBlack ? 7 - rank : rank;
-      value += advanced * ADVANCE_BONUS;
-      const homeRank = isBlack ? 7 : 0;
-      if (rank === homeRank) value += BACK_RANK_BONUS;
-    }
-
-    value += centreValue(file, rank);
-
-    score += isBlack ? -value : value;
+  for (let rank = 0; rank < 128; rank += 16) {
+    for (let sq = rank; sq < rank + 8; sq++) score += VALUES[board[sq] * 128 + sq];
   }
-
   return score;
 }

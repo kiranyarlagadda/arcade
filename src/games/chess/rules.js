@@ -12,11 +12,9 @@
 //
 // Positions are mutated in place. generateMoves does the legality filtering
 // (checks, pins, castling through check) so callers only ever see legal
-// moves, but internally it leans on makeMove/unmakeMove to test each
-// candidate rather than computing pins directly. That costs an extra
-// make/unmake per pseudo-legal move, but make/unmake here never copies the
-// board, so the trade is worth the simplicity: perft(5) from the start
-// position still runs in a few seconds, not minutes.
+// moves. Most moves need no test at all: out of check, a piece that does not
+// share a line with its own king cannot expose it. The rest are tried on the
+// bare board, without paying for a hash or a history entry, and put back.
 
 // ---------------------------------------------------------------------------
 // Piece encoding
@@ -47,10 +45,11 @@ function opposite(color) {
 // ---------------------------------------------------------------------------
 
 export function squareName(index) {
-  const file = index & 7;
-  const rank = index >> 4;
-  return String.fromCharCode(97 + file) + (rank + 1);
+  return SQUARE_NAMES[index];
 }
+
+// Every name up front: the search asks for these constantly.
+const SQUARE_NAMES = Array.from({ length: 128 }, (_, index) => String.fromCharCode(97 + (index & 7)) + ((index >> 4) + 1));
 
 export function parseSquare(name) {
   const file = name.charCodeAt(0) - 97;
@@ -157,6 +156,24 @@ function buildZobrist() {
 }
 
 const ZOBRIST = buildZobrist();
+
+// The same keys split into halves and laid out flat, so makeMove can XOR
+// plain int32s and glue the result together once per move instead of once
+// per key. Piece keys are indexed by code * 128 + square.
+const PIECE_HI = new Int32Array(16 * 128);
+const PIECE_LO = new Int32Array(16 * 128);
+for (let code = 1; code <= 14; code++) {
+  for (let sq = 0; sq < 128; sq++) {
+    PIECE_HI[code * 128 + sq] = Math.floor(ZOBRIST.piece[code][sq] / HALF);
+    PIECE_LO[code * 128 + sq] = ZOBRIST.piece[code][sq] % HALF;
+  }
+}
+const hiHalves = (keys) => Int32Array.from(keys, (key) => Math.floor(key / HALF));
+const loHalves = (keys) => Int32Array.from(keys, (key) => key % HALF);
+const CASTLE_HI = hiHalves(ZOBRIST.castle), CASTLE_LO = loHalves(ZOBRIST.castle);
+const EP_HI = hiHalves(ZOBRIST.ep), EP_LO = loHalves(ZOBRIST.ep);
+const [SIDE_HI] = hiHalves([ZOBRIST.side]);
+const [SIDE_LO] = loHalves([ZOBRIST.side]);
 
 function epKey(ep) {
   return ep === -1 ? 0 : ZOBRIST.ep[ep];
@@ -284,55 +301,47 @@ const ROOK_OFFSETS = [16, -16, 1, -1];
 /** Is `square` attacked by any piece of `byColor` ('w' | 'b') in the current position? */
 export function isAttacked(pos, square, byColor) {
   const board = pos.board;
+  const side = byColor === 'b' ? BLACK : 0;
 
   // Pawns: reverse the pawn's own attack direction to look back at it.
-  const pawnStep = byColor === 'w' ? -1 : 1;
-  const pawnCode = PIECE.P + (byColor === 'b' ? BLACK : 0);
-  for (const d of [17, 15]) {
-    const s = square + pawnStep * d;
-    if ((s & 0x88) === 0 && board[s] === pawnCode) return true;
+  const pawnRank = side === 0 ? square - 16 : square + 16;
+  const pawn = PIECE.P + side;
+  if (((pawnRank - 1) & 0x88) === 0 && board[pawnRank - 1] === pawn) return true;
+  if (((pawnRank + 1) & 0x88) === 0 && board[pawnRank + 1] === pawn) return true;
+
+  const knight = PIECE.N + side;
+  for (let i = 0; i < 8; i++) {
+    const s = square + KNIGHT_OFFSETS[i];
+    if ((s & 0x88) === 0 && board[s] === knight) return true;
   }
 
-  for (const d of KNIGHT_OFFSETS) {
-    const s = square + d;
-    if ((s & 0x88) === 0) {
-      const code = board[s];
-      if (code !== 0 && typeOf(code) === PIECE.N && colorOf(code) === byColor) return true;
-    }
+  const king = PIECE.K + side;
+  for (let i = 0; i < 8; i++) {
+    const s = square + KING_OFFSETS[i];
+    if ((s & 0x88) === 0 && board[s] === king) return true;
   }
 
-  for (const d of KING_OFFSETS) {
-    const s = square + d;
-    if ((s & 0x88) === 0) {
-      const code = board[s];
-      if (code !== 0 && typeOf(code) === PIECE.K && colorOf(code) === byColor) return true;
-    }
-  }
+  const queen = PIECE.Q + side;
+  return (
+    slideHits(board, square, BISHOP_OFFSETS, PIECE.B + side, queen) ||
+    slideHits(board, square, ROOK_OFFSETS, PIECE.R + side, queen)
+  );
+}
 
-  for (const d of BISHOP_OFFSETS) {
+/** Does the first piece met along any of `offsets` from `square` match either code? */
+function slideHits(board, square, offsets, slider, queen) {
+  for (let i = 0; i < 4; i++) {
+    const d = offsets[i];
     let s = square + d;
     while ((s & 0x88) === 0) {
       const code = board[s];
       if (code !== 0) {
-        if (colorOf(code) === byColor && (typeOf(code) === PIECE.B || typeOf(code) === PIECE.Q)) return true;
+        if (code === slider || code === queen) return true;
         break;
       }
       s += d;
     }
   }
-
-  for (const d of ROOK_OFFSETS) {
-    let s = square + d;
-    while ((s & 0x88) === 0) {
-      const code = board[s];
-      if (code !== 0) {
-        if (colorOf(code) === byColor && (typeOf(code) === PIECE.R || typeOf(code) === PIECE.Q)) return true;
-        break;
-      }
-      s += d;
-    }
-  }
-
   return false;
 }
 
@@ -345,28 +354,29 @@ export function inCheck(pos) {
 // Pseudo-legal move generation
 //
 // Nothing here worries about pins or leaving the king in check. That is
-// generateMoves' job below, applied uniformly by actually making the move
-// and looking at the board. Keeping the two concerns apart is what makes
-// this whole file readable.
+// leavesKingSafe's job below. Keeping the two concerns apart is what makes
+// this whole file readable. `quiet` false skips everything but captures,
+// which come out in the same order either way.
 // ---------------------------------------------------------------------------
 
-function addStepMoves(pos, from, piece, color, offsets, list) {
+function addStepMoves(pos, from, piece, color, offsets, list, quiet) {
   for (const d of offsets) {
     const to = from + d;
     if (to & 0x88) continue;
     const target = pos.board[to];
-    if (target === 0) addMove(list, from, to, piece, 0, 0, 0);
-    else if (colorOf(target) !== color) addMove(list, from, to, piece, target, 0, FLAG.CAPTURE);
+    if (target === 0) {
+      if (quiet) addMove(list, from, to, piece, 0, 0, 0);
+    } else if (colorOf(target) !== color) addMove(list, from, to, piece, target, 0, FLAG.CAPTURE);
   }
 }
 
-function addSlideMoves(pos, from, piece, color, offsets, list) {
+function addSlideMoves(pos, from, piece, color, offsets, list, quiet) {
   for (const d of offsets) {
     let to = from + d;
     while ((to & 0x88) === 0) {
       const target = pos.board[to];
       if (target === 0) {
-        addMove(list, from, to, piece, 0, 0, 0);
+        if (quiet) addMove(list, from, to, piece, 0, 0, 0);
         to += d;
         continue;
       }
@@ -376,7 +386,7 @@ function addSlideMoves(pos, from, piece, color, offsets, list) {
   }
 }
 
-function addPawnMoves(pos, from, piece, color, list) {
+function addPawnMoves(pos, from, piece, color, list, quiet) {
   const board = pos.board;
   const forward = color === 'w' ? 16 : -16;
   const startLo = color === 'w' ? 16 : 96;
@@ -385,7 +395,7 @@ function addPawnMoves(pos, from, piece, color, list) {
   const promoHi = promoLo + 7;
 
   const one = from + forward;
-  if ((one & 0x88) === 0 && board[one] === 0) {
+  if (quiet && (one & 0x88) === 0 && board[one] === 0) {
     if (one >= promoLo && one <= promoHi) addPromotions(list, from, one, piece, 0, 0);
     else addMove(list, from, one, piece, 0, 0, 0);
 
@@ -447,42 +457,117 @@ function addCastleMoves(pos, from, color, list) {
   }
 }
 
-function generatePseudoMoves(pos) {
-  const list = [];
-  const color = pos.turn;
+/** Append the pseudo-legal moves of the one piece standing on `sq`. */
+function addPieceMoves(pos, sq, code, color, list, quiet) {
+  switch (typeOf(code)) {
+    case PIECE.P:
+      addPawnMoves(pos, sq, code, color, list, quiet);
+      break;
+    case PIECE.N:
+      addStepMoves(pos, sq, code, color, KNIGHT_OFFSETS, list, quiet);
+      break;
+    case PIECE.B:
+      addSlideMoves(pos, sq, code, color, BISHOP_OFFSETS, list, quiet);
+      break;
+    case PIECE.R:
+      addSlideMoves(pos, sq, code, color, ROOK_OFFSETS, list, quiet);
+      break;
+    case PIECE.Q:
+      addSlideMoves(pos, sq, code, color, BISHOP_OFFSETS, list, quiet);
+      addSlideMoves(pos, sq, code, color, ROOK_OFFSETS, list, quiet);
+      break;
+    default:
+      addStepMoves(pos, sq, code, color, KING_OFFSETS, list, quiet);
+      if (quiet) addCastleMoves(pos, sq, color, list);
+  }
+}
+
+/** Do two squares share a rank, file or diagonal? */
+function aligned(a, b) {
+  const d = a - b;
+  return a >> 4 === b >> 4 || d % 16 === 0 || d % 15 === 0 || d % 17 === 0;
+}
+
+/**
+ * Would playing `move` leave the mover's own king safe? `checked` says
+ * whether that king is attacked right now. Only the board and the king
+ * square are touched, and both are put back.
+ */
+function leavesKingSafe(pos, move, color, checked) {
+  const { from, to, piece, captured, flags } = move;
+  const isKing = typeOf(piece) === PIECE.K;
+  if (!isKing && !checked && (flags & FLAG.EP) === 0 && !aligned(from, pos.kings[color])) return true;
+  // Castling already checked every square the king touches.
+  if (flags & FLAG.CASTLE) return true;
+
   const board = pos.board;
-  for (let sq = 0; sq < 128; sq++) {
-    if (sq & 0x88) continue;
-    const code = board[sq];
-    if (code === 0 || colorOf(code) !== color) continue;
-    const type = typeOf(code);
-    if (type === PIECE.P) addPawnMoves(pos, sq, code, color, list);
-    else if (type === PIECE.N) addStepMoves(pos, sq, code, color, KNIGHT_OFFSETS, list);
-    else if (type === PIECE.B) addSlideMoves(pos, sq, code, color, BISHOP_OFFSETS, list);
-    else if (type === PIECE.R) addSlideMoves(pos, sq, code, color, ROOK_OFFSETS, list);
-    else if (type === PIECE.Q) {
-      addSlideMoves(pos, sq, code, color, BISHOP_OFFSETS, list);
-      addSlideMoves(pos, sq, code, color, ROOK_OFFSETS, list);
-    } else if (type === PIECE.K) {
-      addStepMoves(pos, sq, code, color, KING_OFFSETS, list);
-      addCastleMoves(pos, sq, color, list);
+  const epSq = flags & FLAG.EP ? to + (color === 'w' ? -16 : 16) : -1;
+  board[from] = 0;
+  board[to] = piece; // a promoted piece shields its king exactly as the pawn would
+  if (epSq !== -1) board[epSq] = 0;
+
+  const safe = !isAttacked(pos, isKing ? to : pos.kings[color], opposite(color));
+
+  board[from] = piece;
+  if (epSq !== -1) {
+    board[to] = 0;
+    board[epSq] = captured;
+  } else {
+    board[to] = captured;
+  }
+  return safe;
+}
+
+function generateLegal(pos, quiet) {
+  const color = pos.turn;
+  const side = color === 'b' ? BLACK : 0;
+  const board = pos.board;
+  const list = [];
+  for (let rank = 0; rank < 128; rank += 16) {
+    for (let sq = rank; sq < rank + 8; sq++) {
+      const code = board[sq];
+      if (code !== 0 && (code & BLACK) === side) addPieceMoves(pos, sq, code, color, list, quiet);
     }
   }
+  if (list.length === 0) return list;
+  const checked = inCheck(pos);
+  let kept = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (leavesKingSafe(pos, list[i], color, checked)) list[kept++] = list[i];
+  }
+  list.length = kept;
   return list;
 }
 
 /** Every legal move for the side to move. */
 export function generateMoves(pos) {
+  return generateLegal(pos, true);
+}
+
+/** Only the legal captures, in the order generateMoves would list them. */
+export function generateCaptures(pos) {
+  return generateLegal(pos, false);
+}
+
+/** Is there at least one legal move? Stops at the first one it finds. */
+export function hasLegalMove(pos) {
   const color = pos.turn;
-  const opp = opposite(color);
-  const pseudo = generatePseudoMoves(pos);
-  const legal = [];
-  for (const move of pseudo) {
-    const undo = makeMove(pos, move);
-    if (!isAttacked(pos, pos.kings[color], opp)) legal.push(move);
-    unmakeMove(pos, undo);
+  const side = color === 'b' ? BLACK : 0;
+  const board = pos.board;
+  const checked = inCheck(pos);
+  const list = [];
+  for (let rank = 0; rank < 128; rank += 16) {
+    for (let sq = rank; sq < rank + 8; sq++) {
+      const code = board[sq];
+      if (code === 0 || (code & BLACK) !== side) continue;
+      list.length = 0;
+      addPieceMoves(pos, sq, code, color, list, true);
+      for (let i = 0; i < list.length; i++) {
+        if (leavesKingSafe(pos, list[i], color, checked)) return true;
+      }
+    }
   }
-  return legal;
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -516,7 +601,9 @@ function castleRookSquares(kingTo) {
 /** Apply `move` to `pos` in place. Returns an Undo record for unmakeMove. */
 export function makeMove(pos, move) {
   const board = pos.board;
-  const color = colorOf(move.piece);
+  const { from, to, piece, captured, flags } = move;
+  const side = piece & BLACK;
+  const isKing = typeOf(piece) === PIECE.K;
 
   const undo = {
     move,
@@ -527,47 +614,55 @@ export function makeMove(pos, move) {
     prevHash: pos.hash,
   };
 
-  board[move.from] = 0;
-  pos.hash = xor52(pos.hash, ZOBRIST.piece[move.piece][move.from]);
+  const placed = move.promotion ? move.promotion + side : piece;
+  let hi = Math.floor(pos.hash / HALF) ^ PIECE_HI[piece * 128 + from] ^ PIECE_HI[placed * 128 + to] ^ SIDE_HI;
+  let lo = pos.hash % HALF ^ PIECE_LO[piece * 128 + from] ^ PIECE_LO[placed * 128 + to] ^ SIDE_LO;
 
-  if (move.captured !== 0) {
-    if (move.flags & FLAG.EP) {
-      const capSq = move.to + (color === 'w' ? -16 : 16);
+  board[from] = 0;
+  if (captured !== 0) {
+    let capSq = to;
+    if (flags & FLAG.EP) {
+      capSq = to + (side === 0 ? -16 : 16);
       board[capSq] = 0;
-      pos.hash = xor52(pos.hash, ZOBRIST.piece[move.captured][capSq]);
-    } else {
-      pos.hash = xor52(pos.hash, ZOBRIST.piece[move.captured][move.to]);
     }
+    hi ^= PIECE_HI[captured * 128 + capSq];
+    lo ^= PIECE_LO[captured * 128 + capSq];
   }
+  board[to] = placed;
 
-  const placed = move.promotion ? move.promotion + (color === 'b' ? BLACK : 0) : move.piece;
-  board[move.to] = placed;
-  pos.hash = xor52(pos.hash, ZOBRIST.piece[placed][move.to]);
-
-  if (move.flags & FLAG.CASTLE) {
-    const [rookFrom, rookTo] = castleRookSquares(move.to);
+  if (flags & FLAG.CASTLE) {
+    const [rookFrom, rookTo] = castleRookSquares(to);
     const rook = board[rookFrom];
     board[rookFrom] = 0;
     board[rookTo] = rook;
-    pos.hash = xor52(pos.hash, ZOBRIST.piece[rook][rookFrom]);
-    pos.hash = xor52(pos.hash, ZOBRIST.piece[rook][rookTo]);
+    hi ^= PIECE_HI[rook * 128 + rookFrom] ^ PIECE_HI[rook * 128 + rookTo];
+    lo ^= PIECE_LO[rook * 128 + rookFrom] ^ PIECE_LO[rook * 128 + rookTo];
   }
 
-  if (typeOf(move.piece) === PIECE.K) pos.kings[color] = move.to;
+  if (isKing) pos.kings[side === 0 ? 'w' : 'b'] = to;
 
-  const newCastling = pos.castling & ~CASTLE_MASK[move.from] & ~CASTLE_MASK[move.to];
-  pos.hash = xor52(pos.hash, xor52(ZOBRIST.castle[pos.castling], ZOBRIST.castle[newCastling]));
-  pos.castling = newCastling;
+  const newCastling = pos.castling & ~CASTLE_MASK[from] & ~CASTLE_MASK[to];
+  if (newCastling !== pos.castling) {
+    hi ^= CASTLE_HI[pos.castling] ^ CASTLE_HI[newCastling];
+    lo ^= CASTLE_LO[pos.castling] ^ CASTLE_LO[newCastling];
+    pos.castling = newCastling;
+  }
 
-  const newEp = move.flags & FLAG.DOUBLE ? (move.from + move.to) >> 1 : -1;
-  pos.hash = xor52(pos.hash, xor52(epKey(pos.ep), epKey(newEp)));
-  pos.ep = newEp;
+  if (pos.ep !== -1) {
+    hi ^= EP_HI[pos.ep];
+    lo ^= EP_LO[pos.ep];
+  }
+  pos.ep = flags & FLAG.DOUBLE ? (from + to) >> 1 : -1;
+  if (pos.ep !== -1) {
+    hi ^= EP_HI[pos.ep];
+    lo ^= EP_LO[pos.ep];
+  }
 
-  pos.halfmove = typeOf(move.piece) === PIECE.P || move.captured !== 0 ? 0 : pos.halfmove + 1;
-  if (color === 'b') pos.fullmove += 1;
+  pos.halfmove = typeOf(piece) === PIECE.P || captured !== 0 ? 0 : pos.halfmove + 1;
+  if (side !== 0) pos.fullmove += 1;
 
-  pos.turn = opposite(color);
-  pos.hash = xor52(pos.hash, ZOBRIST.side);
+  pos.turn = side === 0 ? 'b' : 'w';
+  pos.hash = hi * HALF + lo;
   pos.history.push(pos.hash);
 
   return undo;
@@ -692,7 +787,10 @@ function squareColor(sq) {
 function isInsufficientMaterial(pos) {
   const minors = [];
   for (let sq = 0; sq < 128; sq++) {
-    if (sq & 0x88) continue;
+    if (sq & 0x88) {
+      sq += 7;
+      continue;
+    }
     const code = pos.board[sq];
     if (code === 0) continue;
     const type = typeOf(code);
@@ -715,21 +813,26 @@ function isInsufficientMaterial(pos) {
   return false;
 }
 
-function countOccurrences(history, value) {
+// Nothing from before the last capture or pawn move can recur, so only the
+// `halfmove` positions since then are worth looking at, and a third
+// occurrence needs at least eight of them.
+function isThreefold(pos) {
+  if (pos.halfmove < 8) return false;
+  const { history, hash: current } = pos;
+  const oldest = Math.max(0, history.length - 1 - pos.halfmove);
   let count = 0;
-  for (const h of history) if (h === value) count += 1;
-  return count;
+  for (let i = history.length - 1; i >= oldest; i--) if (history[i] === current) count += 1;
+  return count >= 3;
 }
 
 /** { over, result: 'white' | 'black' | 'draw' | null, reason } for the current position. */
 export function status(pos) {
-  const moves = generateMoves(pos);
-  if (moves.length === 0) {
+  if (!hasLegalMove(pos)) {
     if (inCheck(pos)) return { over: true, result: pos.turn === 'w' ? 'black' : 'white', reason: 'checkmate' };
     return { over: true, result: 'draw', reason: 'stalemate' };
   }
   if (pos.halfmove >= 100) return { over: true, result: 'draw', reason: 'fifty' };
-  if (countOccurrences(pos.history, pos.hash) >= 3) return { over: true, result: 'draw', reason: 'repetition' };
+  if (isThreefold(pos)) return { over: true, result: 'draw', reason: 'repetition' };
   if (isInsufficientMaterial(pos)) return { over: true, result: 'draw', reason: 'material' };
   return { over: false, result: null, reason: null };
 }

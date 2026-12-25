@@ -1,8 +1,9 @@
-// Difficulty is just a search budget plus a rule for how imperfectly to play
-// once the search comes back. Weaker levels get less time and pick from
-// further down the list of root moves; the top level searches longest, adds
-// quiescence so it does not blunder into a bad capture, and always plays the
-// best move it found.
+// Difficulty is a node allowance (each game's adapter sets its own, see
+// NODE_LIMITS there) under a time cap that only slow machines reach, plus a
+// rule for how imperfectly to play once the search comes back. Weaker levels
+// search less and pick from further down the list of root moves; the top
+// level searches most, adds quiescence so it does not blunder into a bad
+// capture, and always plays the best move it found.
 
 import { search, MATE } from './search.js';
 
@@ -67,12 +68,13 @@ export function pickMove(rootScores, level, rng) {
  * @param {object} game a Game implementation, see src/engine/search.js
  * @param {*} state the position to move from
  * @param {{ timeMs: number, pick: string, quiescence: boolean }} level one of LEVELS
- * @param {{ rng?: () => number, now?: () => number, tt?: Map<number, object> }} [opts]
+ * @param {{ rng?: () => number, now?: () => number, tt?: Map<number, object>, maxNodes?: number }} [opts]
  * @returns {object} the search result with `move` and `moveKey` replaced by the picked move
  */
-export function think(game, state, level, { rng = Math.random, now, tt } = {}) {
+export function think(game, state, level, { rng = Math.random, now, tt, maxNodes } = {}) {
   const result = search(game, state, {
     timeMs: level.timeMs,
+    maxNodes,
     quiescence: level.quiescence,
     rng,
     now,

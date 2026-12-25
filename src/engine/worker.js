@@ -82,7 +82,7 @@ self.onmessage = async (event) => {
     // unwinds the search exactly like it ran out of time on its own.
     const now = () => (cancelledIds.has(id) ? Infinity : performance.now());
 
-    const result = think(mod.game, position, levelConfig, { rng, now, tt });
+    const result = think(mod.game, position, levelConfig, { rng, now, tt, maxNodes: mod.NODE_LIMITS?.[level] });
 
     if (tt.size > TT_LIMIT) tt.clear();
 

@@ -12,6 +12,7 @@
 //   evaluate(state)   -> number                     centipawn-ish score, from the side to move's view
 //   terminal(state)   -> null | { result }          result is 'win' | 'loss' | 'draw', from the side to move's view
 //   hash(state)       -> number                     transposition table key
+//   captures(state)   -> Move[]                    optional: just the captures, in moves() order
 //   isCapture(move)   -> boolean                    used for move ordering and quiescence
 //   moveKey(move)     -> string                     stable move identity, used for TT lookups and reporting
 
@@ -47,19 +48,26 @@ function shuffle(arr, rng) {
  * @param {object} game
  */
 function orderMoves(moves, ttMoveKey, game) {
-  const tagged = moves.map((move, i) => {
-    let rank = 2;
-    if (ttMoveKey !== null && game.moveKey(move) === ttMoveKey) rank = 0;
-    else if (game.isCapture(move)) rank = 1;
-    return { move, i, rank };
-  });
-  tagged.sort((a, b) => a.rank - b.rank || a.i - b.i);
-  for (let i = 0; i < moves.length; i++) moves[i] = tagged[i].move;
+  let first = -1;
+  if (ttMoveKey !== null) {
+    for (let i = 0; i < moves.length && first === -1; i++) {
+      if (game.moveKey(moves[i]) === ttMoveKey) first = i;
+    }
+  }
+  const captures = [];
+  const quiet = [];
+  for (let i = 0; i < moves.length; i++) {
+    if (i !== first) (game.isCapture(moves[i]) ? captures : quiet).push(moves[i]);
+  }
+  let slot = 0;
+  if (first !== -1) moves[slot++] = moves[first];
+  for (let i = 0; i < captures.length; i++) moves[slot++] = captures[i];
+  for (let i = 0; i < quiet.length; i++) moves[slot++] = quiet[i];
 }
 
-/** Checks the wall clock and flips ctx.aborted once the deadline has passed. */
+/** Flips ctx.aborted once the deadline has passed or the node allowance is spent. */
 function checkClock(ctx) {
-  if (!ctx.aborted && ctx.now() >= ctx.deadline) ctx.aborted = true;
+  if (!ctx.aborted && (ctx.nodes >= ctx.maxNodes || ctx.now() >= ctx.deadline)) ctx.aborted = true;
 }
 
 /**
@@ -83,7 +91,7 @@ function quiescence(game, state, alpha, beta, ply, qDepth, ctx) {
   if (standPat >= beta) return beta;
   if (standPat > alpha) alpha = standPat;
 
-  const captures = game.moves(state).filter((m) => game.isCapture(m));
+  const captures = game.captures ? game.captures(state) : game.moves(state).filter((m) => game.isCapture(m));
   for (const move of captures) {
     const undo = game.make(state, move);
     const score = -quiescence(game, state, -beta, -alpha, ply + 1, qDepth + 1, ctx);
@@ -145,7 +153,7 @@ function negamax(game, state, depth, alpha, beta, ply, ctx) {
   orderMoves(moves, ttMoveKey, game);
 
   let bestScore = -Infinity;
-  let bestKey = null;
+  let bestMove = null;
   for (const move of moves) {
     const undo = game.make(state, move);
     const score = -negamax(game, state, depth - 1, -beta, -alpha, ply + 1, ctx);
@@ -154,7 +162,7 @@ function negamax(game, state, depth, alpha, beta, ply, ctx) {
 
     if (score > bestScore) {
       bestScore = score;
-      bestKey = game.moveKey(move);
+      bestMove = move;
     }
     if (bestScore > alpha) alpha = bestScore;
     if (alpha >= beta) break;
@@ -163,7 +171,7 @@ function negamax(game, state, depth, alpha, beta, ply, ctx) {
   let flag = 'exact';
   if (bestScore <= alphaOrig) flag = 'upper';
   else if (bestScore >= beta) flag = 'lower';
-  ctx.tt.set(hashKey, { depth, score: bestScore, flag, bestKey });
+  ctx.tt.set(hashKey, { depth, score: bestScore, flag, bestKey: game.moveKey(bestMove) });
 
   return bestScore;
 }
@@ -226,12 +234,14 @@ function searchRoot(game, state, depth, ctx) {
 
 /**
  * Search `state` for the best move, iterative deepening from depth 1 until
- * either the time budget runs out or `maxDepth` is reached.
+ * either the time budget or the node allowance runs out, or `maxDepth` is
+ * reached. Nodes are only counted off every 2048, same as the clock.
  * @param {object} game a Game implementation, see the module comment
  * @param {*} state the position to search from; never mutated on return
  * @param {{
  *   timeMs?: number,
  *   maxDepth?: number,
+ *   maxNodes?: number,
  *   quiescence?: boolean,
  *   tt?: Map<number, object>,
  *   rng?: () => number,
@@ -244,6 +254,7 @@ export function search(game, state, options = {}) {
   const {
     timeMs,
     maxDepth = 64,
+    maxNodes = Infinity,
     quiescence: useQuiescence = false,
     tt = new Map(),
     rng = Math.random,
@@ -253,7 +264,7 @@ export function search(game, state, options = {}) {
 
   const startTime = now();
   const deadline = timeMs == null ? Infinity : startTime + timeMs;
-  const ctx = { tt, rng, now, deadline, quiescence: useQuiescence, nodes: 0, aborted: false, partial: null };
+  const ctx = { tt, rng, now, deadline, maxNodes, quiescence: useQuiescence, nodes: 0, aborted: false, partial: null };
 
   const term = game.terminal(state);
   if (term) {
@@ -266,7 +277,7 @@ export function search(game, state, options = {}) {
     if (result === null) break; // clock cut this iteration off; keep whatever `best` already holds
     best = { ...result, depth };
     if (onIteration) onIteration({ ...best, nodes: ctx.nodes, ms: now() - startTime });
-    if (now() >= deadline) break;
+    if (ctx.nodes >= maxNodes || now() >= deadline) break;
   }
 
   // Only possible if depth 1 itself never finished (an absurdly small time
