@@ -549,12 +549,39 @@ export function generateCaptures(pos) {
   return generateLegal(pos, false);
 }
 
+/** Can the piece on `sq`, pins aside, take at least one step? Never says yes wrongly; castling, en passant and pawn captures are left out. */
+function canStep(board, sq, code) {
+  const side = code & BLACK;
+  const type = code & 7;
+  if (type === PIECE.P) return board[sq + (side === 0 ? 16 : -16)] === 0;
+  const offsets =
+    type === PIECE.N ? KNIGHT_OFFSETS : type === PIECE.B ? BISHOP_OFFSETS : type === PIECE.R ? ROOK_OFFSETS : KING_OFFSETS;
+  for (let i = 0; i < offsets.length; i++) {
+    const to = sq + offsets[i];
+    if ((to & 0x88) === 0 && (board[to] === 0 || (board[to] & BLACK) !== side)) return true;
+  }
+  return false;
+}
+
 /** Is there at least one legal move? Stops at the first one it finds. */
 export function hasLegalMove(pos) {
   const color = pos.turn;
   const side = color === 'b' ? BLACK : 0;
   const board = pos.board;
+  const king = pos.kings[color];
   const checked = inCheck(pos);
+
+  // Nearly every position has a piece that is clear of its king's lines and
+  // free to step, which settles it without building a single move.
+  if (!checked) {
+    for (let rank = 0; rank < 128; rank += 16) {
+      for (let sq = rank; sq < rank + 8; sq++) {
+        const code = board[sq];
+        if (code !== 0 && (code & BLACK) === side && !aligned(sq, king) && canStep(board, sq, code)) return true;
+      }
+    }
+  }
+
   const list = [];
   for (let rank = 0; rank < 128; rank += 16) {
     for (let sq = rank; sq < rank + 8; sq++) {

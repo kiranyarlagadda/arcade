@@ -32,7 +32,7 @@ export function createState(fen = START_FEN) {
  * in src/engine/levels.js stays on as a cap. Multiples of 2048, because that
  * is how often the search looks up.
  */
-export const NODE_LIMITS = Object.freeze({ 1: 20480, 2: 81920, 3: 286720 });
+export const NODE_LIMITS = Object.freeze({ 1: 28672, 2: 106496, 3: 407552 });
 
 /** The Game interface from src/engine/search.js, implemented for draughts. */
 export const game = {
