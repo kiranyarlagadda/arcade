@@ -6,6 +6,7 @@
 // Protocol, both directions via postMessage:
 //   in  { id, type: 'think', game: 'chess', state, level, seed? }
 //   out { id, type: 'result', moveKey, score, depth, nodes, ms }
+//   in  { type: 'load', game: 'chess' }     -> nothing; fetches the game's rules ahead of the first think
 //   in  { id, type: 'cancel' }               -> nothing is posted back for that id
 //   out { id, type: 'error', message }       -> on anything going wrong
 
@@ -43,6 +44,8 @@ function loadGame(name) {
     if (!loader) throw new Error(`unknown game: ${name}`);
     pending = loader();
     gameModules.set(name, pending);
+    // A failed download must not be remembered, or every later request fails with it.
+    pending.catch(() => gameModules.delete(name));
   }
   return pending;
 }
@@ -62,6 +65,10 @@ self.onmessage = async (event) => {
 
   if (msg.type === 'cancel') {
     cancelledIds.add(msg.id);
+    return;
+  }
+  if (msg.type === 'load') {
+    if (GAMES[msg.game]) loadGame(msg.game).catch(() => {}); // the think that needs it will report the failure
     return;
   }
   if (msg.type !== 'think') return;
