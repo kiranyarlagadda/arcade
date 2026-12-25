@@ -11,7 +11,14 @@ export default defineConfig({
   worker: { format: 'es' },
   test: {
     root: '.',
+    // The default for tests that mount something. Tests of pure rules start with
+    // "@vitest-environment node", which skips building a DOM they never touch.
     environment: 'happy-dom',
+    // The layout tests each start Chrome, so one worker per core means several
+    // browsers at once. Override with --maxWorkers when nothing else is running.
+    pool: 'threads',
+    maxWorkers: 4,
+    minWorkers: 1,
     include: ['test/**/*.test.js'],
   },
 });

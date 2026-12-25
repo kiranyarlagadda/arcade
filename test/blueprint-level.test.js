@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, beforeEach } from 'vitest';
 import {
   HALF, BOXES, LEVEL, SPAWNS, PLAYER_START, MOVERS,

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { ROUTE, initial, inside, offset, point, route, step, targets } from '../src/games/apogee/rules.js';
 

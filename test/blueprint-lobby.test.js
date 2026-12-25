@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { makeLobby, ROUND_SECONDS, SCOREBOARD_SECONDS, MIN_COMBATANTS } from '../src/games/blueprint/net/lobby.js';
 import { desiredBotCount } from '../src/games/blueprint/bots.js';

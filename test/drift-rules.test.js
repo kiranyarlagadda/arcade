@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from 'vitest';
 import { COURSES, GATES } from '../src/games/drift/course.js';
 import { crosses, integrate, newRun, step, targetPoint, wrap } from '../src/games/drift/rules.js';

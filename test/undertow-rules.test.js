@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from 'vitest';
 import { CHARTS, cellIndex, chart, species } from '../src/games/undertow/charts.js';
 import { forecast, move } from '../src/games/undertow/motion.js';

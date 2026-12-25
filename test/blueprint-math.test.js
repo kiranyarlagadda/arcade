@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import {
   makeCamera, project, projectSegment, rayBox, rayCylinder, raySphere, moveBody,

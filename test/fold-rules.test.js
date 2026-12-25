@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from 'vitest';
 import { levels, level } from '../src/games/fold/levels.js';
 import { start, landing, preview, step, moves, undo, won, score } from '../src/games/fold/rules.js';
